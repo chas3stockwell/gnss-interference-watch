@@ -7,7 +7,7 @@ architecture diagram, API, and teammate checklists are in README.md.
 Requirements
 - Python 3.12
 - AWS SAM CLI and the AWS CLI, with course AWS credentials configured
-- Docker, only when you switch the Reader Lambda to its container image
+- Docker, to build the Reader Lambda image
 
 Run the tests
     python3 -m venv .venv
@@ -25,11 +25,11 @@ colors until you paste the deployed API URL into index.html
 (window.GNSSIW_API_BASE).
 
 Deploy the skeleton
-    sam build -t infra/template.yaml
-    sam deploy -t infra/template.yaml --guided
-Leave StubMode at 1 until the TODO in a function is implemented. Set an AWS
-budget alarm before the first backfill. Sample events for `sam local invoke`
-are in events/.
+    sam build --use-buildkit --build-in-source -t infra/template.yaml
+    sam deploy -t .aws-sam/build/template.yaml --guided
+Set CollectStubMode=0 for live UCAR ingest. Keep StubMode=1 for Detect and
+Alert & Show. Set an AWS budget alarm before the first backfill. Sample stub
+events for `sam local invoke` are in events/.
 
-There are no credentials and no data files in this tree. UCAR and GPSJam are
-fetched at runtime by the Lambdas once those TODOs are filled in.
+There are no credentials and no data files in this tree. Collect fetches
+UCAR archives at runtime.

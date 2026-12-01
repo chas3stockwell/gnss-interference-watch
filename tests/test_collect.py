@@ -4,11 +4,12 @@ import json
 from datetime import date
 
 import pytest
+from netCDF4 import Dataset
 
 from gnssiw.detection import expected_profiles
 from gnssiw.models import SqsTicket
 from gnssiw.regions import SEED_REGIONS, boxes_overlap, region_by_id
-from gnssiw.ucar import level2_prefix
+from gnssiw.ucar import archive_name, level2_prefix
 
 ROOT_EVENTS = __import__("pathlib").Path(__file__).resolve().parents[1] / "events"
 
@@ -53,10 +54,29 @@ def test_stub_handler_does_not_touch_sqs(planner):
     assert len(result["tickets"]) == 3
 
 
-def test_live_enqueue_is_still_a_todo(planner, monkeypatch):
+def test_live_planner_enqueues_each_archive(planner, monkeypatch):
     monkeypatch.setenv("GNSSIW_STUB", "0")
-    with pytest.raises(NotImplementedError):
-        planner.handler({"date": "2026-10-04"}, None)
+    sent = []
+
+    def archives(provider, day):
+        return [
+            level2_prefix(provider, day) + archive_name(product, day)
+            for product in ("atmPrf", "wetPf2", "bfrPrf")
+        ]
+
+    def enqueue(tickets):
+        sent.extend(tickets)
+        return len(sent)
+
+    monkeypatch.setattr(planner, "list_archives", archives)
+    monkeypatch.setattr(planner, "enqueue", enqueue)
+    result = planner.handler(
+        {"date": "2026-10-04", "providers": ["spire"], "jobId": "job-demo"}, None
+    )
+    assert result["mode"] == "sqs"
+    assert result["enqueued"] == 3
+    assert len({ticket["url"] for ticket in sent}) == 3
+    assert all(ticket["jobId"] == "job-demo" for ticket in sent)
 
 
 def test_seed_boxes_do_not_overlap_and_cover_the_sample_points():
@@ -130,12 +150,45 @@ def test_bad_ticket_is_a_batch_failure_and_a_good_one_is_not(reader):
     assert result["processed"][0]["counts"] == []
 
 
-def test_live_reader_fails_the_message_until_persist_exists(reader, monkeypatch):
+def test_live_reader_rejects_a_directory_ticket(reader, monkeypatch):
     monkeypatch.setenv("GNSSIW_STUB", "0")
     event = json.loads((ROOT_EVENTS / "reader-sqs.json").read_text(encoding="utf-8"))
     result = reader.handle_sqs(event)
     assert result["batchItemFailures"] == [{"itemIdentifier": "example-1"}]
     assert result["processed"] == []
+
+
+def test_tiny_failed_netcdf_profile_is_skipped(reader, tmp_path):
+    path = tmp_path / "wetPf2_YM08.2026.277.00.17.C39_0001.0001_nc"
+    with Dataset(path, "w", format="NETCDF3_CLASSIC") as failed:
+        failed.errstr = "No wetPf2 netCDF file created"
+        failed.bad = "1"
+
+    data = path.read_bytes()
+    assert len(data) < 128
+    assert reader.netcdf_profile(data, path.name) is None
+
+
+def test_live_archive_keys_and_counts_survive_retries(reader, monkeypatch):
+    monkeypatch.setenv("GNSSIW_STUB", "0")
+    uploaded = {}
+    table = {}
+
+    def persist(ticket, profiles, counts, key):
+        uploaded[key] = profiles
+        reader.upsert_counts(table, counts)
+
+    monkeypatch.setattr(reader, "persist", persist)
+    day = date(2026, 10, 4)
+    prefix = level2_prefix("spire", day)
+    for product in ("atmPrf", "wetPf2", "bfrPrf", "atmPrf"):
+        ticket = SqsTicket("spire", day.isoformat(), prefix + archive_name(product, day))
+        reader.process_ticket(ticket, profiles=_profiles())
+
+    assert len(uploaded) == 3
+    assert len(table) == len(SEED_REGIONS)
+    assert table["baltic#spire", day.isoformat()]["count"] == 2
+    assert table["black-sea#spire", day.isoformat()]["count"] == 0
 
 
 def test_sample_planner_event(planner):

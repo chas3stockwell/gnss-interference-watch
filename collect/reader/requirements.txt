@@ -1,8 +1,4 @@
-# boto3 is provided by the Lambda Python runtime.
-#
-# Production decoding runs from the container image (Dockerfile), because
-# netCDF and BUFR libraries are large. When you implement the decoder, add
-# the packages to the image rather than to this zip-deployment file:
-#
-#   netCDF4
-#   pyarrow
+requests>=2.32,<3
+netCDF4>=1.7,<2
+eccodes>=2.43,<3
+pyarrow>=19,<26

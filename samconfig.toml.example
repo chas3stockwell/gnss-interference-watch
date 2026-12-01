@@ -8,8 +8,11 @@ template_file = "infra/template.yaml"
 
 [default.build.parameters]
 template_file = "infra/template.yaml"
+build_in_source = true
+use_buildkit = true
 
 [default.deploy.parameters]
+template_file = ".aws-sam/build/template.yaml"
 template_file = "infra/template.yaml"
 stack_name = "gnss-interference-watch"
 resolve_s3 = true
@@ -17,5 +20,5 @@ s3_prefix = "gnss-interference-watch"
 region = "us-east-1"
 confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
-parameter_overrides = "StubMode=\"1\" AlertEmail=\"\""
+parameter_overrides = "StubMode=\"1\" CollectStubMode=\"1\" AlertEmail=\"\""
 fail_on_empty_changeset = true

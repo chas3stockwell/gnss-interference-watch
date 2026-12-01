@@ -86,10 +86,16 @@ def test_tables_keys_queue_and_state_machine():
     assert "CrossCheckerFunction.Arn" in definition["States"]["CrossCheck"]["Resource"]
 
 
-def test_each_function_makefile_copies_the_shared_library():
+def test_each_function_packages_the_shared_library():
     resources = template()["Resources"]
     for logical_id, resource in resources.items():
         if resource.get("Type") != "AWS::Serverless::Function":
+            continue
+        if resource["Properties"].get("PackageType") == "Image":
+            context = ROOT / "infra" / resource["Metadata"]["DockerContext"]
+            dockerfile = (context / resource["Metadata"]["Dockerfile"]).read_text(encoding="utf-8")
+            assert "shared/python/gnssiw" in dockerfile
+            assert 'CMD ["handler.handler"]' in dockerfile
             continue
         assert resource["Metadata"]["BuildMethod"] == "makefile"
         code_uri = (ROOT / "infra" / resource["Properties"]["CodeUri"]).resolve()

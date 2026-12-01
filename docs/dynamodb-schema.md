@@ -91,7 +91,8 @@ Detect creates the job on `POST /analyses`. Collect increments progress.
 | `from`, `to` | S | Inclusive UTC dates |
 | `providers` | L of S | |
 | `status` | S | `queued`, `running`, `done`, `failed` |
-| `filesTotal`, `filesDone` | N | Reader adds one to `filesDone` per ticket that carries this `jobId` |
+| `filesTotal`, `filesDone` | N | Reader adds one to `filesDone` per completed archive for this job |
+| `completedFiles` | SS | Reader remembers completed provider/archive pairs so SQS retries count once |
 | `created` | S | ISO-8601 timestamp. TODO when the PutItem lands. |
 
 Access: GetItem for `GET /analyses/{id}`. Finding an overlapping running job

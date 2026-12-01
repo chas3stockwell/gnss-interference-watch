@@ -7,10 +7,9 @@ with each provider's baseline, cross-checks flagged regions against
 [GPSJam](https://gpsjam.org/) airplane reports, and can email subscribers.
 A Leaflet map is the demo client.
 
-This is a Northwestern CS 310 skeleton. The handlers return the agreed
-shapes and the pure scoring rules are tested. Calls to UCAR, GPSJam,
-DynamoDB, S3, SQS, SNS, and Bedrock are marked `TODO` and stay off while
-`GNSSIW_STUB=1` (the deploy default).
+This is a Northwestern CS 310 project. Collect can ingest live UCAR data.
+Detect and Alert & Show still have stub integrations. All three parts start
+in stub mode by default.
 
 The course's three non-trivial server operations, one per teammate:
 
@@ -100,11 +99,11 @@ deployed `ApiBaseUrl` into `window.GNSSIW_API_BASE` in `index.html` when
 Invoke a stub handler after `sam build`:
 
 ```bash
-sam local invoke PlannerFunction -t infra/template.yaml -e events/planner.json
-sam local invoke ReaderFunction -t infra/template.yaml -e events/reader-sqs.json
-sam local invoke DetectorFunction -t infra/template.yaml -e events/detector.json
-sam local invoke CrossCheckerFunction -t infra/template.yaml -e events/cross-checker.json
-sam local invoke RequestHandlerFunction -t infra/template.yaml -e events/api-get-regions.json
+sam local invoke PlannerFunction -t .aws-sam/build/template.yaml -e events/planner.json
+sam local invoke ReaderFunction --skip-pull-image -t .aws-sam/build/template.yaml -e events/reader-sqs.json
+sam local invoke DetectorFunction -t .aws-sam/build/template.yaml -e events/detector.json
+sam local invoke CrossCheckerFunction -t .aws-sam/build/template.yaml -e events/cross-checker.json
+sam local invoke RequestHandlerFunction -t .aws-sam/build/template.yaml -e events/api-get-regions.json
 ```
 
 `sam local invoke` needs Docker. The unit tests cover the same events
@@ -118,7 +117,7 @@ python scripts/seed_regions.py
 
 ## Deploy
 
-Install the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
+Install Docker and the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
 and configure the course AWS credentials. Pick one region and keep it.
 `samconfig.toml.example` assumes `us-east-1`.
 
@@ -127,11 +126,13 @@ inside the free tier; Bedrock and a long backfill are the pieces that can
 spend money.
 
 ```bash
-sam build -t infra/template.yaml
-sam deploy -t infra/template.yaml --guided
+sam build --use-buildkit --build-in-source -t infra/template.yaml
+sam deploy -t .aws-sam/build/template.yaml --guided
 ```
 
-Accept the defaults, including `StubMode=1`. `--guided` writes
+Accept the stub defaults for a dry run. SAM will prompt for an ECR image
+repository for the Reader. The function uses the `-reader-image` suffix
+when replacing the original zip-based Reader. `--guided` writes
 `samconfig.toml`, which is gitignored because it records the region and
 bucket. You can start from `samconfig.toml.example` instead.
 
@@ -157,28 +158,21 @@ empty queue is still a TODO.
 link that has to be accepted. Further subscribers go through
 `POST /subscriptions` once that TODO calls `sns.subscribe`.
 
-### Switching the Reader to a container image
+### Running live Collect
 
-Real netCDF and BUFR libraries are large, so the production Reader should be
-the image in `collect/reader/Dockerfile` (build context is the repo root).
-The template uses a zip so the first `sam build` does not need Docker.
-When the decoder lands, build the image, push it to ECR, and change
-`ReaderFunction` to `PackageType: Image` with:
+Set `CollectStubMode=0` during `sam deploy --guided`. Keep `StubMode=1`
+for the other parts. To try a known day before the next scheduled run,
+invoke the deployed Planner with `{"date":"2026-10-04","providers":["spire"]}`.
+Check the profiles bucket for `profiles/provider=spire/date=2026-10-04/`
+and query DailyCounts for that date. Reader failures retry through SQS and
+move to the dead-letter queue after three receives.
 
-```yaml
-Metadata:
-  Dockerfile: collect/reader/Dockerfile
-  DockerContext: ..
-  DockerTag: gnssiw-reader
-```
-
-Drop `CodeUri` and the zip `Handler` on that function. The image's `CMD`
-is already `handler.handler`.
-
-Flip `StubMode` to `0` only after the `enqueue`, `persist`, and publish
-TODOs exist. Until then a live invocation raises `NotImplementedError`, and
-the Reader reports that as an SQS batch failure so the message retries and
-then lands in the DLQ.
+The Reader streams archives. In each provider/day folder, `part-0.parquet`
+contains atmPrf, `part-1.parquet` contains wetPf2, and `part-2.parquet`
+contains BUFR when published. DailyCounts uses the quality-passing atmPrf
+profiles from that provider's daily archive. It includes a count of zero
+for watched regions without profiles. The three products can contain the
+same occultations, so combining them would inflate counts.
 
 ## API
 
@@ -234,8 +228,8 @@ https://data.cosmic.ucar.edu/gnss-ro/cosmic2/nrt/level2/{YYYY}/{DDD}/
 ```
 
 `DDD` is the day of year. Each directory holds that day's `atmPrf`, `wetPf2`,
-and BUFR files. The stub enqueues the directory URL; the real Planner lists
-it and enqueues one ticket per file.
+and BUFR files. The stub returns directory URLs for testing. The live
+Planner lists the directory and sends one ticket per supported archive.
 
 Seed boxes (approximate, non-overlapping) are `baltic`, `black-sea`,
 `north-atlantic`, and `north-pacific`. Tighten them against a coastline
@@ -267,7 +261,7 @@ Milestone 1:
 Milestone 2, done when:
 
 - [ ] The daily timer runs with nobody starting it.
-- [ ] One ticket per level-2 file appears in SQS (the directory listing TODO).
+- [ ] One ticket per supported level-2 archive appears in SQS.
 - [ ] A bad file lands in the dead-letter queue instead of stopping the batch.
 - [ ] Parquet for one full day is in S3 under `profiles/provider=.../date=.../part-0.parquet`.
 - [ ] Counts for the Baltic, the Black Sea, and both controls are in `DailyCounts`.

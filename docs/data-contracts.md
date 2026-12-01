@@ -9,15 +9,14 @@ and `cosmic2`.
 
 ## SQS ticket (Collect, also enqueued for a backfill)
 
-One message per level-2 file. The skeleton still emits one message per
-provider per day, and the URL is the CDAAC directory, until the Planner
-lists that directory.
+One message per supported level-2 archive. The live ticket URL points to
+the archive. Stub tickets use the CDAAC directory URL.
 
 ```json
 {
   "provider": "spire",
   "date": "2026-10-04",
-  "url": "https://data.cosmic.ucar.edu/gnss-ro/spire/noaa/nrt/level2/2026/277/",
+  "url": "https://data.cosmic.ucar.edu/gnss-ro/spire/noaa/nrt/level2/2026/277/atmPrf_nrt_2026_277.tar.gz",
   "jobId": "optional"
 }
 ```
@@ -44,6 +43,9 @@ S3 key, overwritten on retry:
 profiles/provider=planetiq/date=2026-10-04/part-0.parquet
 ```
 
+Part 0 is atmPrf, part 1 is wetPf2, and part 2 is BUFR. Only atmPrf
+supplies daily counts. The partition date is the date of the UCAR archive.
+
 Columns: `lat`, `lon`, `time`, `lowest_height_km`, `quality`, `region_id`,
 `source_file`. `region_id` is null when the profile is outside every watched
 region. Those rows stay in the file and are excluded from `DailyCounts`.
@@ -60,8 +62,9 @@ region. Those rows stay in the file and are excluded from `DailyCounts`.
 ```
 
 `pk` is `{regionId}#{provider}`. The Reader writes this with **PutItem**. A
-second run of the same day replaces `count` and `expected`; it does not add
-to them. `expected` is the placeholder latitude-band baseline in
+second run of the same day replaces `count` and `expected`. Seed regions
+without a quality-passing atmPrf profile get a count of zero.
+`expected` is the placeholder baseline in
 `gnssiw.detection.expected_profiles` until Detect replaces the rate.
 
 The Detector writes `ratio` (`count / expected`) back onto the same item.
