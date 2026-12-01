@@ -13,7 +13,6 @@ use_buildkit = true
 
 [default.deploy.parameters]
 template_file = ".aws-sam/build/template.yaml"
-template_file = "infra/template.yaml"
 stack_name = "gnss-interference-watch"
 resolve_s3 = true
 s3_prefix = "gnss-interference-watch"
