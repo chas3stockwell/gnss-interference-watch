@@ -49,6 +49,15 @@ class BoundingBox:
     def contains(self, lat: float, lon: float) -> bool:
         return self.min_lat <= lat <= self.max_lat and self.min_lon <= lon <= self.max_lon
 
+    @property
+    def center_lat(self) -> float:
+        """Mid-latitude of the box. Detect uses it to pick a latitude band."""
+        return (self.min_lat + self.max_lat) / 2.0
+
+    @property
+    def center_lon(self) -> float:
+        return (self.min_lon + self.max_lon) / 2.0
+
 
 @dataclass(frozen=True)
 class Region:

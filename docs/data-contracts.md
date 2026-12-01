@@ -61,17 +61,25 @@ region. Those rows stay in the file and are excluded from `DailyCounts`.
 
 `pk` is `{regionId}#{provider}`. The Reader writes this with **PutItem**. A
 second run of the same day replaces `count` and `expected`; it does not add
-to them. `expected` is the placeholder latitude-band baseline in
-`gnssiw.detection.expected_profiles` until Detect replaces the rate.
+to them. The `expected` the Reader writes is the unscaled latitude-band rate
+from `gnssiw.detection.expected_profiles`, which is enough to keep the row
+complete.
 
-The Detector writes `ratio` (`count / expected`) back onto the same item.
+The Detector then writes `expected`, `ratio` (`count / expected`), and `z`
+back onto the same item with **UpdateItem**, so `count` survives. Its
+`expected` is the authoritative one: the band rate times that day's scale,
+fitted on the control regions (`gnssiw.detection.daily_scale`). This is the
+"Detect replaces the rate" handoff — the two parts do not have to agree on the
+constellations' daily yield, because the fit absorbs it.
 
 ## Anomaly row (Detect → Alert & Show)
 
 DynamoDB key: partition `date`, sort `sk` = `{regionId}#{provider}`.
 
-Detect fills `ratio`, `z`, and `flagged`. Alert & Show fills the rest.
-`z` is null when fewer than 7 prior days exist. A null `z` is not flagged.
+Detect fills `count`, `expected`, `ratio`, `z`, `flagged`, and `streakDays`.
+Alert & Show fills the rest. `z` is null when the window holds fewer than 7
+normal days, and a null `z` is not flagged. Both parts write the item with
+UpdateItem so neither clears the other's attributes.
 
 ```json
 {
@@ -101,12 +109,25 @@ optional maps on that same event:
 {
   "gpsjamOverlap": {"baltic": 0.42},
   "correlation": {"baltic": 0.8},
-  "streakDays": {"baltic#planetiq": 5}
+  "streakDays": {"baltic#planetiq": 5},
+  "scales": {"planetiq": 0.98},
+  "skipped": [{"regionId": "baltic", "provider": "cosmic2", "reason": "..."}]
 }
 ```
 
+`streakDays` is Detect's: it has the window, so it counts the consecutive low
+days (ratio below 0.5) ending on the scored day and the Cross-checker's
+two-day rule reads them from the event. `gpsjamOverlap` and `correlation`
+remain Alert & Show's to compute. `scales` is the day's fitted baseline
+multiplier per provider, and `skipped` lists the region/provider pairs that
+cannot be scored at all — COSMIC-2 flies at 24° inclination, so it never sees
+the Baltic.
+
 Until GPSJam is downloaded, missing overlap is `0`, which cannot score
 `High`. That is deliberate: a provider outage alone must not email anyone.
+The fitted scale works the same way from the other side: an outage drags the
+controls down with the hotspots, so the ratios stay near 1.0 and nothing is
+flagged in the first place.
 
 ## Risk rule
 
@@ -138,6 +159,13 @@ Overlap is the fraction of a region's cells that are high. Cache the CSV at
 Seed boxes live in `gnssiw.regions` and `alert-show/web/regions.json`. They
 are approximate and do not overlap. Custom boxes from `POST /regions` use
 the same inclusive lat/lon test and cannot cross the antimeridian.
+
+A custom box **may** overlap a seed box — a sub-region such as the Gulf of
+Bothnia inside the Baltic is a reasonable thing to ask for. The Reader tags a
+profile with the first box that contains it and `gnssiw.store.seed_order`
+lists the seed regions first, so an overlapping custom region sees only the
+profiles the seed regions did not claim. Keep that in mind before reading its
+ratio: carve a box out of open water, or accept that it counts a subset.
 
 | id | type | box (minLat, maxLat, minLon, maxLon) |
 | --- | --- | --- |

@@ -7,10 +7,13 @@ with each provider's baseline, cross-checks flagged regions against
 [GPSJam](https://gpsjam.org/) airplane reports, and can email subscribers.
 A Leaflet map is the demo client.
 
-This is a Northwestern CS 310 skeleton. The handlers return the agreed
-shapes and the pure scoring rules are tested. Calls to UCAR, GPSJam,
-DynamoDB, S3, SQS, SNS, and Bedrock are marked `TODO` and stay off while
-`GNSSIW_STUB=1` (the deploy default).
+This is a Northwestern CS 310 project. **Part 2 · Detect is implemented**:
+the Detector reads DailyCounts, scores the latitude-band baseline and the
+rolling z-score, and writes ratios, z-scores, and Anomalies rows, and the
+Detect API reads and writes its tables. Parts 1 and 3 are still the skeleton:
+calls to UCAR, GPSJam, S3, SQS, SNS, and Bedrock are marked `TODO`. Every
+part stays off AWS while `GNSSIW_STUB=1` (the deploy default) — see
+[Stub mode, part by part](#stub-mode-part-by-part).
 
 The course's three non-trivial server operations, one per teammate:
 
@@ -56,11 +59,13 @@ alert-show/cross_checker/   Step Functions state 2: GPSJam fusion and alerts
 alert-show/api_handler/     GET /hotspots, POST /subscriptions
 alert-show/web/             Leaflet map (illustrative October colors until the API is set)
 shared/python/gnssiw/       Keys, regions, scoring, GPSJam and UCAR URL helpers
+shared/python/gnssiw/store.py  DynamoDB access for Regions, DailyCounts, Anomalies, Jobs
 infra/template.yaml         SAM template (queue, DLQ, tables, functions, API, state machine)
 docs/                       Diagram, OpenAPI, DynamoDB schema, handoff contracts
 events/                     Sample payloads for sam local invoke
-scripts/seed_regions.py     Print the four seed regions
+scripts/seed_regions.py     Print the four seed regions, or --write them to the table
 tests/                      Unit tests, plus a check that the template matches the OpenAPI spec
+tests/fakes.py              In-memory DynamoDB tables, so the tests need no AWS and no boto3
 ```
 
 Handoff JSON is specified in [docs/data-contracts.md](docs/data-contracts.md).
@@ -116,6 +121,13 @@ Print the seed regions (this does not call AWS):
 python scripts/seed_regions.py
 ```
 
+Load them into the deployed Regions table (this does call AWS, and needs the
+table name from the stack outputs):
+
+```bash
+REGIONS_TABLE=<RegionsTableName> python scripts/seed_regions.py --write
+```
+
 ## Deploy
 
 Install the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
@@ -141,6 +153,8 @@ Useful outputs:
 | --- | --- |
 | `ApiBaseUrl` | Paste into `alert-show/web/index.html` as `GNSSIW_API_BASE` |
 | `IngestQueueUrl` / `IngestDlqUrl` | Watch tickets drain, and confirm a bad file reaches the DLQ |
+| `RegionsTableName` | `REGIONS_TABLE` for `scripts/seed_regions.py --write` |
+| `DailyCountsTableName` / `AnomaliesTableName` / `JobsTableName` | Inspect rows with `aws dynamodb` while demoing |
 | `ProfilesBucketName` | Parquet and the GPSJam cache |
 | `WebsiteBucketName` | Sync `alert-show/web/` here once static hosting is enabled |
 | `AnalysisStateMachineArn` | The daily Detect → Cross-check run |
@@ -175,10 +189,22 @@ Metadata:
 Drop `CodeUri` and the zip `Handler` on that function. The image's `CMD`
 is already `handler.handler`.
 
-Flip `StubMode` to `0` only after the `enqueue`, `persist`, and publish
-TODOs exist. Until then a live invocation raises `NotImplementedError`, and
-the Reader reports that as an SQS batch failure so the message retries and
-then lands in the DLQ.
+### Stub mode, part by part
+
+`StubMode` is one stack-wide parameter, so flipping it to `0` turns every
+part live at once.
+
+| Part | At `StubMode=0` |
+| --- | --- |
+| Collect | Still a TODO. The Planner's `enqueue` and the Reader's `persist` raise `NotImplementedError`; the Reader reports that as an SQS batch failure, so the message retries and then lands in the DLQ. |
+| Detect | Implemented. The Detector reads DailyCounts and writes ratios, z-scores, and Anomalies rows; the API reads and writes Regions, DailyCounts, and Jobs, and `POST /analyses` invokes the Planner. |
+| Alert & Show | Still a TODO for GPSJam and `sns.publish`. |
+
+So Detect is live and harmless on an empty set of tables — it scores nothing
+until Collect fills DailyCounts. Until Collect lands, the ways to put rows in
+are `aws dynamodb put-item` (or a small script) for a demo window, and
+`sam local invoke DetectorFunction -e events/detector.json`, which scores the
+numbers in the event without touching DynamoDB.
 
 ## API
 
@@ -192,28 +218,60 @@ then lands in the DLQ.
 | `GET /hotspots` | 200 | 400 bad date | Alert & Show |
 | `POST /subscriptions` | 201 | 400 | Alert & Show |
 
-`POST /analyses` caps a range at 120 days. Query `provider` is `planetiq`,
-`spire`, or `cosmic2`. Timeseries points stay empty until DailyCounts is
-queried. Hotspots stay empty until Anomalies is queried. Status codes are
-what the tests lock in.
+`POST /analyses` caps a range at 120 days and invokes the Planner once per
+day in the range, asynchronously, with the new `jobId`; `filesTotal` stays 0
+until the Planner reports its ticket count. Query `provider` is `planetiq`,
+`spire`, or `cosmic2`. Timeseries points come from DailyCounts, with a null
+`ratio` and `z` on days the Detector has not scored. Hotspots stay empty
+until Anomalies is queried (Alert & Show). Status codes are what the tests
+lock in, and `POST /analyses` also answers 502 if the Planner fan-out fails,
+leaving the job `failed`.
 
-## Scoring rules in the skeleton
+In stub mode (or without the table environment variables) the same routes
+serve the four seed regions, an empty timeseries, and a job that lives only
+for the length of the call.
 
-These are placeholders to tune on real October 2026 data. They live in
-`shared/python/gnssiw/` so the Lambdas and the tests share one definition.
+## Scoring rules
+
+Thresholds are still placeholders to tune on real October 2026 data. They
+live in `shared/python/gnssiw/` so the Lambdas and the tests share one
+definition.
 
 - **Density ratio** = count / expected. 1.0 is a normal day.
-- **Expected count** scales a per-provider rate by region area. The rates in
-  `PLACEHOLDER_PROFILES_PER_10K_KM2` are not a climatology. Replace them
-  before comparing a ratio to the research figures (Baltic about 0.10–0.14×,
-  controls about 1×). The Detector test feeds 35 and 251 in as inputs; it
-  does not claim the placeholder rate produces 251.
-- **Z-score** is the sample z-score of today's ratio against a trailing
-  window that excludes today. The suggested window is 30 days. Fewer than 7
-  days and `z` is null, and a null `z` is not flagged. A backfill that
-  starts on 1 October cannot flag the first week unless September is
-  included in the window.
+- **Expected count** = region area × the provider's latitude-band rate ×
+  that day's fitted scale.
+  - The **band shape** (`RAW_BAND_SHAPE`) is relative profile density per
+    unit area in six bands of |latitude|. PlanetIQ and Spire fly near-polar,
+    so their density rises toward the poles; COSMIC-2 flies at 24°
+    inclination and its weight is 0 beyond 45°, which is why the Baltic has
+    no COSMIC-2 row at all (the Detector reports those pairs under
+    `skipped`). The weights are an orbital-geometry approximation, not a
+    measured climatology — swap in per-band medians once a year of
+    DailyCounts exists.
+  - The **daily scale** (`daily_scale`) is one multiplier per provider per
+    day, fitted so the control regions' observed counts match their
+    expectation. This is what makes the controls land at about 1.0 whatever
+    the constellations really delivered that day, and the Baltic at about
+    0.10–0.14× when it is jammed. It also means a provider-wide outage drags
+    the controls down with everything else, so the ratios stay near 1.0 and
+    nothing is flagged. `NOMINAL_DAILY_PROFILES` is only the fallback for a
+    day with no usable control counts; a wrong figure there cancels out.
+  - The Detector writes the fitted `expected` back onto DailyCounts, so
+    Collect does not need the same numbers.
+- **Z-score** is the sample z-score of today's ratio against the trailing
+  window, excluding today. The window is `Z_WINDOW_DAYS` (30 by default) and
+  it counts only the days that looked normal (`quiet_history`): a three-week
+  event would otherwise become its own baseline and its z-score would decay
+  to about zero while the jamming was still going on. Fewer than 7 normal
+  days in the window and `z` is null, and a null `z` is not flagged. Two
+  consequences worth knowing: a backfill that starts on 1 October cannot flag
+  its first week unless September is in the window, and an event longer than
+  the window minus seven days stops flagging until the window is widened.
+  `baselineDays` on each row says how many normal days the score used.
 - **Flag** when ratio < 0.5 and z ≤ −2.
+- **Streak** (`drop_streak`) is the consecutive days ending on the scored day
+  whose ratio is below 0.5. The Detector puts it on each row and in the
+  `streakDays` map, which is what the Cross-checker's two-day rule reads.
 - **Risk** is High only when the drop is strong, GPSJam overlap is at least
   0.10, and the streak is at least 2 days. A provider outage with no GPSJam
   agreement stays Medium and does not email. The topic sends High only, and
@@ -277,17 +335,19 @@ Milestone 2, done when:
 
 Milestone 1:
 
-- [ ] Detector on `events/detector.json`: Baltic flagged, North Atlantic not.
-- [ ] `GET /regions` returns the four seed regions. Load them into the Regions table (`scripts/seed_regions.py` currently only prints).
-- [ ] One Step Functions execution completes both states in stub mode.
+- [x] Detector on `events/detector.json`: Baltic flagged, North Atlantic not.
+- [x] `GET /regions` returns the four seed regions, from the Regions table when it is seeded (`scripts/seed_regions.py --write`) and from `gnssiw.regions` while it is empty.
+- [ ] One Step Functions execution completes both states in stub mode. *(Run it on the deployed stack.)*
 
-Milestone 2, done when:
+Milestone 2, code complete; the unchecked boxes need the deployed stack and
+Collect's rows:
 
-- [ ] The latitude-band baseline replaces `PLACEHOLDER_PROFILES_PER_10K_KM2`, and October ratios land near the research figures.
-- [ ] Z-scores are stored. The trailing window reaches back before 1 October so the first demo week can flag.
-- [ ] Step Functions runs the Detector every day.
-- [ ] The API returns the status codes in the table above, including 404 for an unknown region and 409 for an overlapping job.
-- [ ] `POST /analyses` invokes the Planner once per day with `jobId`, and `GET /analyses/{id}` reports `filesDone` / `filesTotal` as the Reader updates the job.
+- [x] The latitude-band baseline replaces the placeholder rates: band shape per provider, scaled each day by a fit on the control regions, so the controls land near 1.0 and a jammed Baltic near 0.10–0.14× whatever the constellations' real yield was. See [Scoring rules](#scoring-rules).
+- [x] Z-scores are stored on DailyCounts and on the flagged Anomalies rows, against the normal days in the trailing `Z_WINDOW_DAYS` window. Back-fill September as well as October so the first demo week can flag.
+- [x] The API returns the status codes in the table above, including 404 for an unknown region and 409 for an overlapping queued or running job (read from the Jobs table, not just the request).
+- [x] `POST /analyses` stores the job and invokes the Planner once per day with `jobId`; `GET /analyses/{id}` reads `filesDone` / `filesTotal` from the Jobs table.
+- [ ] Step Functions runs the Detector every day. *(The rule and the state machine are in the template; confirm one scheduled execution on the deployed stack.)*
+- [ ] October ratios checked against the research figures. *(Needs Collect's real counts; `tests/test_detect.py` proves the rule on synthetic windows, including that a 10× error in the nominal yield cancels.)*
 
 ### Part 3 · Alert & Show
 

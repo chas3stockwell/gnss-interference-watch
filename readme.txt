@@ -24,12 +24,16 @@ Then open http://localhost:8080 . The October slider uses illustrative
 colors until you paste the deployed API URL into index.html
 (window.GNSSIW_API_BASE).
 
-Deploy the skeleton
+Deploy
     sam build -t infra/template.yaml
     sam deploy -t infra/template.yaml --guided
-Leave StubMode at 1 until the TODO in a function is implemented. Set an AWS
-budget alarm before the first backfill. Sample events for `sam local invoke`
-are in events/.
+Set an AWS budget alarm before the first backfill. Sample events for
+`sam local invoke` are in events/.
+
+StubMode is one stack-wide parameter. Part 2 (Detect) is implemented and runs
+against DynamoDB at StubMode=0; Collect and Alert & Show still have TODOs
+there, so leave StubMode at 1 until those land. Seed the Regions table with
+    REGIONS_TABLE=<RegionsTableName> python3 scripts/seed_regions.py --write
 
 There are no credentials and no data files in this tree. UCAR and GPSJam are
 fetched at runtime by the Lambdas once those TODOs are filled in.
