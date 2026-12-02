@@ -301,6 +301,12 @@ Resources:
       FunctionName: !Sub "${AWS::StackName}-api"
       CodeUri: ../detect/request_handler/
       Description: REST API for regions, timeseries, and backfill jobs.
+      Environment:
+        Variables:
+          # POST /analyses invokes this once per day in the range, with the
+          # jobId. Set here rather than in Globals: the Planner would
+          # otherwise reference itself through its own environment.
+          PLANNER_FUNCTION: !Ref PlannerFunction
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref RegionsTable
@@ -519,6 +525,17 @@ Outputs:
     Value: !Ref IngestQueue
   IngestDlqUrl:
     Value: !Ref IngestDLQ
+  RegionsTableName:
+    Description: >
+      Regions table. Export it as REGIONS_TABLE for
+      `python scripts/seed_regions.py --write`.
+    Value: !Ref RegionsTable
+  DailyCountsTableName:
+    Value: !Ref DailyCountsTable
+  AnomaliesTableName:
+    Value: !Ref AnomaliesTable
+  JobsTableName:
+    Value: !Ref JobsTable
   ProfilesBucketName:
     Value: !Ref ProfilesBucket
   WebsiteBucketName:

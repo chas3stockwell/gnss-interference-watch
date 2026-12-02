@@ -25,8 +25,12 @@ Owned by Detect. Read by every part.
 | `type` | S | `hotspot`, `control`, or `custom` |
 | `areaKm2` | N | Spherical-rectangle approximation used to scale the baseline |
 
-Access: GetItem by id. Scan for `GET /regions`. Seed the four rows from
-`python scripts/seed_regions.py` (print-only today; PutItem is a Detect TODO).
+Access: GetItem by id. Scan for `GET /regions`. Seed the four rows with
+`REGIONS_TABLE=<RegionsTableName> python scripts/seed_regions.py --write`
+(PutItem, so running it twice is harmless). `GET /regions` falls back to the
+four seed boxes while the table is empty, and `gnssiw.store.seed_order` keeps
+the seed regions ahead of custom ones so the Reader's first-match tagging is
+stable.
 
 ## DailyCounts
 
@@ -41,13 +45,18 @@ the z-score window.
 | Attribute | Type | Written by |
 | --- | --- | --- |
 | `count` | N | Collect, via PutItem |
-| `expected` | N | Collect, placeholder baseline; Detect replaces the rate |
+| `expected` | N | Collect writes the unscaled baseline; Detect replaces it with the fitted one |
 | `ratio` | N | Detect (`count / expected`) |
+| `z` | N or null | Detect. Null when the window holds fewer than 7 normal days. |
 
-Access: Query `pk = :pk AND date BETWEEN :from AND :to` for one timeseries
-and for the trailing z-score window (suggested 30 days, minimum 7).
+Access: Query `pk = :pk AND #date BETWEEN :from AND :to` for one timeseries
+and for the trailing z-score window (suggested 30 days, minimum 7). `date` is
+a reserved word, so the key condition needs the `#date` placeholder.
 
-PutItem is the idempotency rule. Re-processing a day replaces the item.
+PutItem is Collect's idempotency rule: re-processing a day replaces the item.
+Detect comes back with **UpdateItem** on `expected`, `ratio`, and `z` so it
+cannot drop the `count` Collect owns. A day Detect has not scored yet reports
+`count` with a null `ratio` in `GET /regions/{id}/timeseries`.
 
 Example key: `pk = baltic#planetiq`, `date = 2026-10-04`.
 
@@ -65,17 +74,21 @@ and `alerted`.
 | --- | --- | --- |
 | `regionId`, `provider` | S | Detect |
 | `count`, `expected`, `ratio` | N | Detect |
-| `z` | N or null | Detect. Null when the window has fewer than 7 days. |
+| `z` | N or null | Detect. Null when the window holds fewer than 7 normal days. |
 | `flagged` | BOOL | Detect |
+| `streakDays` | N | Detect, from the stored window (`gnssiw.detection.drop_streak`) |
 | `gpsjamOverlap` | N | Alert & Show. Fraction in `[0, 1]`. |
 | `correlation` | N or null | Alert & Show |
-| `streakDays` | N | Alert & Show |
 | `risk` | S | `Low`, `Medium`, or `High` |
 | `summary` | S | Placeholder sentence, or Bedrock when enabled |
 | `alerted` | BOOL | True after an email is sent for this ongoing event |
 
 Access: Query `date = :day` for `GET /hotspots` and for the Cross-checker.
 GetItem `date` + `sk` to see whether this event was already alerted.
+
+Both parts write this item with **UpdateItem**, not PutItem. A PutItem from a
+re-run of the Detector would wipe `risk`, `summary`, and `alerted`, and the
+next Cross-check would email the same ongoing event a second time.
 
 ## Jobs
 
@@ -92,11 +105,19 @@ Detect creates the job on `POST /analyses`. Collect increments progress.
 | `providers` | L of S | |
 | `status` | S | `queued`, `running`, `done`, `failed` |
 | `filesTotal`, `filesDone` | N | Reader adds one to `filesDone` per ticket that carries this `jobId` |
-| `created` | S | ISO-8601 timestamp. TODO when the PutItem lands. |
+| `created` | S | ISO-8601 timestamp, written with the job |
+| `days` | N | Days in the range, which is how many Planner invocations went out |
 
 Access: GetItem for `GET /analyses/{id}`. Finding an overlapping running job
-is a Scan. The table stays tiny (one row per backfill), so a status GSI is
-optional and not in the template.
+is a Scan with `#status IN (:queued, :running)` — `status` is a reserved word.
+The table stays tiny (one row per backfill), so a status GSI is optional and
+not in the template.
+
+`POST /analyses` writes the row, then invokes the Planner once per day in the
+range with that `jobId`, asynchronously. `filesTotal` therefore starts at 0:
+only the Planner knows how many tickets a day's listing produced, so adding to
+`filesTotal` is its write (Collect's TODO), the same way `filesDone` is the
+Reader's. A fan-out that fails leaves the job `failed` and answers 502.
 
 ## Subscriptions
 

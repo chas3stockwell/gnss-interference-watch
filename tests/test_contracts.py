@@ -1,6 +1,7 @@
 """The template, the OpenAPI spec, the map boxes, and the seed script stay in sync."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -106,7 +107,7 @@ def test_map_regions_match_the_seed_boxes():
     assert documented == [region.to_api() for region in SEED_REGIONS]
 
 
-def test_seed_script_prints_regions_and_refuses_to_write():
+def test_seed_script_prints_regions_and_needs_a_table_to_write():
     script = ROOT / "scripts" / "seed_regions.py"
     printed = subprocess.run(
         [sys.executable, str(script)],
@@ -121,10 +122,27 @@ def test_seed_script_prints_regions_and_refuses_to_write():
         "north-atlantic",
         "north-pacific",
     ]
+    # ``--write`` does PutItem now, so it must refuse to guess a table name
+    # rather than reach for whatever account the shell happens to be in.
+    environment = {key: value for key, value in os.environ.items() if key != "REGIONS_TABLE"}
     refused = subprocess.run(
         [sys.executable, str(script), "--write"],
         capture_output=True,
         text=True,
+        env=environment,
     )
     assert refused.returncode != 0
-    assert "TODO" in refused.stderr
+    assert "REGIONS_TABLE" in refused.stderr
+
+
+def test_the_detect_functions_can_reach_what_they_write():
+    resources = template()["Resources"]
+    api_env = resources["RequestHandlerFunction"]["Properties"]["Environment"]["Variables"]
+    assert "PLANNER_FUNCTION" in api_env
+
+    globals_env = template()["Globals"]["Function"]["Environment"]["Variables"]
+    for name in ("REGIONS_TABLE", "DAILY_COUNTS_TABLE", "ANOMALIES_TABLE", "JOBS_TABLE"):
+        assert name in globals_env
+
+    outputs = template()["Outputs"]
+    assert "RegionsTableName" in outputs

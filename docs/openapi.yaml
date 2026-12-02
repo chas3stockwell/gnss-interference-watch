@@ -115,6 +115,10 @@ paths:
       tags: [Detect]
       operationId: startAnalysis
       summary: Backfill a date range. Work continues on the ingest queue.
+      description: >
+        Stores the job, then invokes the Planner once per day in the range
+        with the new jobId. filesTotal starts at 0: only the Planner knows how
+        many level-2 files a day holds.
       requestBody:
         required: true
         content:
@@ -132,6 +136,20 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "409":
           description: An overlapping queued or running job already exists.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    required: [jobId]
+                    properties:
+                      jobId:
+                        type: string
+        "502":
+          description: >
+            The job was stored but the Planner fan-out failed, so the job is
+            marked failed. Retry the range.
           content:
             application/json:
               schema:
@@ -276,15 +294,23 @@ components:
           format: date
         count:
           type: integer
+          description: Collect's profile count for that day.
         expected:
           type: number
+          nullable: true
+          description: >
+            Latitude-band baseline times the day's fitted scale. Null on a day
+            the Detector has not scored yet.
         ratio:
           type: number
-          description: count / expected. 1.0 is a normal day.
+          nullable: true
+          description: count / expected. 1.0 is a normal day. Null until the day is scored.
         z:
           type: number
           nullable: true
-          description: Rolling sample z-score. Null when the trailing window is shorter than 7 days.
+          description: >
+            Rolling sample z-score. Null until the day is scored, and null when
+            the trailing window holds fewer than 7 normal days.
     Timeseries:
       type: object
       required: [regionId, provider, from, to, points]
