@@ -1,42 +1,56 @@
 GNSS Interference Watch
 Northwestern CS 310, Fall 2026
 
-This file is the install note for the course artifact zip. The full guide,
-architecture diagram, API, and teammate checklists are in README.md.
+From the unzipped gnss-interference-watch folder, use Python 3.12, a current
+AWS SAM CLI, AWS CLI and Docker with BuildKit. Docker needs to be running.
 
-Requirements
-- Python 3.12
-- AWS SAM CLI and the AWS CLI, with course AWS credentials configured
-- Docker, to build the Reader Lambda image
-
-Run the tests
-    python3 -m venv .venv
+Local server and tests
+    python3.12 -m venv .venv
     source .venv/bin/activate
-    pip install -r requirements-dev.txt
+    python -m pip install -r requirements-dev.txt boto3
     pytest
-    ruff check .
-    ruff format --check .
-
-Run the map locally
-    cd alert-show/web
-    python3 -m http.server 8080
-Then open http://localhost:8080 . The October slider uses illustrative
-colors until config.js sets GNSSIW_API_BASE, or you open the page with
-?api=https://... (the publish script writes config.js on S3).
-
-Deploy
     sam build --use-buildkit --build-in-source -t infra/template.yaml
-    sam deploy -t .aws-sam/build/template.yaml --guided
+    sam local start-api --skip-pull-image -t .aws-sam/build/template.yaml
+    curl http://127.0.0.1:3000/regions
 
-Set an AWS budget alarm before the first backfill. Sample events for
-`sam local invoke` are in events/. Set CollectStubMode=0 for live UCAR
-ingest and StubMode=0 for live Detect and Alert & Show.
+The default SAM parameters run the handlers in stub mode. The local API
+returns the four seed regions. Sample Lambda events are under events/.
+If SAM cannot find Docker Desktop on macOS, set the socket and retry:
+    export DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
 
-Seed Regions with
-    REGIONS_TABLE=<RegionsTableName> python3 scripts/seed_regions.py --write
-Publish the map with
+Local client
+In another terminal from the project folder, run:
+    python3 -m http.server 8080 --directory alert-show/web
+Open http://127.0.0.1:8080/ to try the map with illustrative October data.
+Open http://127.0.0.1:8080/?api=http://127.0.0.1:3000 to use the local API.
+The map loads Leaflet and basemap tiles over the internet.
+
+AWS deployment
+Use the AWS CLI profile for your team's AWS account. Replace team-aws
+with that configured profile and confirm the account before deployment:
+    aws sts get-caller-identity --profile team-aws
+    sam deploy -t .aws-sam/build/template.yaml --guided --profile team-aws
+
+Use that same profile and the stack's region for the commands below:
+    export AWS_PROFILE=team-aws
+    export AWS_DEFAULT_REGION=your-stack-region
+
+Choose or create an ECR repository for the Reader image when prompted.
+Set CollectStubMode=0 and StubMode=0 for live processing. Set AlertEmail
+if you want a test subscription, then accept its SNS confirmation email.
+Use the deployed stack outputs for these commands:
+    REGIONS_TABLE=<RegionsTableName> python scripts/seed_regions.py --write
     WEBSITE_BUCKET=<WebsiteBucketName> API_BASE_URL=<ApiBaseUrl> \
-      python3 scripts/publish_site.py --write
+      python scripts/publish_site.py --write
 
-Collect fetches UCAR archives at runtime. Alert & Show downloads GPSJam
-data in live mode.
+Open WebsiteUrl from the stack outputs. For HTTPS, open
+https://<WebsiteBucketName>.s3.<region>.amazonaws.com/index.html.
+Test one provider and one day before a larger backfill. For October demo
+dates, wait for ingest and then run the AnalysisStateMachine for each date
+you want to score, with input such as {"date":"2026-10-04"}.
+
+API and data
+The API contract is in docs/openapi.yaml. The DynamoDB table definitions
+are in infra/template.yaml and the schema is in docs/dynamodb-schema.md.
+Sample events and seed region data are included. The live service fetches
+UCAR and GPSJam data at runtime.

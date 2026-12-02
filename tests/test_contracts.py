@@ -78,6 +78,8 @@ def test_tables_keys_queue_and_state_machine():
 
     queue = resources["IngestQueue"]["Properties"]["RedrivePolicy"]
     assert queue["maxReceiveCount"] == 3
+    reader_event = resources["ReaderFunction"]["Properties"]["Events"]["Ingest"]["Properties"]
+    assert reader_event["ScalingConfig"]["MaximumConcurrency"] == 4
 
     definition = resources["AnalysisStateMachine"]["Properties"]["Definition"]
     assert definition["StartAt"] == "Detect"

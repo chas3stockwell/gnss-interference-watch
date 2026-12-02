@@ -304,6 +304,9 @@ Resources:
           Properties:
             Queue: !GetAtt IngestQueue.Arn
             BatchSize: 1
+            # Leave Lambda capacity for the API during backfills.
+            ScalingConfig:
+              MaximumConcurrency: 4
             FunctionResponseTypes:
               - ReportBatchItemFailures
     Metadata:
