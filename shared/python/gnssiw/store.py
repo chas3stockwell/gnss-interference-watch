@@ -38,6 +38,25 @@ OPEN_JOB_STATUSES: tuple[str, ...] = ("queued", "running")
 _RESOURCE: Any = None
 
 
+def finish_ingest_job(table, job_id):
+    from botocore.exceptions import ClientError
+
+    try:
+        table.update_item(
+            Key={"jobId": job_id},
+            UpdateExpression="SET #status = :done",
+            ConditionExpression=(
+                "#status = :running AND attribute_exists(plannedDays) "
+                "AND size(plannedDays) = #days AND filesDone = filesTotal"
+            ),
+            ExpressionAttributeNames={"#status": "status", "#days": "days"},
+            ExpressionAttributeValues={":running": "running", ":done": "done"},
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+
+
 def dynamodb_resource() -> Any:
     """Cached ``boto3.resource("dynamodb")``. The only boto3 import here."""
     global _RESOURCE

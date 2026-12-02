@@ -21,25 +21,20 @@ Output::
       "mode": "stub" | "sqs"
     }
 
-The stub emits one ticket per provider whose ``url`` is the CDAAC day
-directory. The real planner lists that directory and emits one ticket per
-level-2 file (atmPrf, wetPf2, BUFR).
-
-TODO(Collect):
-- List ``level2_prefix`` over HTTPS and enqueue one SQS message per file.
-- Send those messages when ``GNSSIW_STUB=0`` (see :func:`enqueue`).
-- Leave a bad listing as a Lambda error so EventBridge retry / the alarm
-  can see it. A bad *file* is the Reader's problem, and lands in the DLQ.
+The stub returns provider directories. Live mode sends one SQS ticket
+for each published atmPrf, wetPf2, or bfrPrf archive.
 """
 
+import json
 import logging
 import os
 from typing import Any
 
 from gnssiw.dates import parse_iso_date, yesterday_utc
-from gnssiw.models import PROVIDERS
+from gnssiw.models import PROVIDERS, SqsTicket
 from gnssiw.runtime import stub_mode
-from gnssiw.ucar import placeholder_tickets
+from gnssiw.store import dynamodb_resource, finish_ingest_job
+from gnssiw.ucar import list_archives, placeholder_tickets
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +46,7 @@ def resolve_providers(event: dict[str, Any]) -> list[str]:
     unknown = [provider for provider in requested if provider not in PROVIDERS]
     if unknown:
         raise ValueError(f"unknown providers: {unknown}")
-    return list(requested)
+    return list(dict.fromkeys(requested))
 
 
 def build_plan(event: dict[str, Any] | None) -> dict[str, Any]:
@@ -64,7 +59,13 @@ def build_plan(event: dict[str, Any] | None) -> dict[str, Any]:
     job_id = payload.get("jobId")
     if job_id is not None and not isinstance(job_id, str):
         raise ValueError("jobId must be a string")
-    tickets = placeholder_tickets(day, providers, job_id=job_id)
+    if stub_mode():
+        tickets = placeholder_tickets(day, providers, job_id=job_id)
+    else:
+        tickets = []
+        for provider in providers:
+            for url in list_archives(provider, day):
+                tickets.append(SqsTicket(provider, day.isoformat(), url, job_id))
     return {
         "date": day.isoformat(),
         "providers": providers,
@@ -74,17 +75,42 @@ def build_plan(event: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def enqueue(tickets: list[dict[str, str]]) -> int:
-    """Put one SQS message per ticket.
+    import boto3
 
-    TODO(Collect): ``boto3.client("sqs").send_message`` to ``QUEUE_URL``,
-    using ``provider`` + ``date`` + ``url`` as a deduplication id if the
-    queue is ever switched to FIFO. The standard queue relies on the Reader's
-    PutItem overwrite for idempotency instead.
-    """
-    queue_url = os.environ.get("QUEUE_URL", "")
-    raise NotImplementedError(
-        f"SQS enqueue is not implemented ({len(tickets)} tickets, queue={queue_url!r})"
-    )
+    queue_url = os.environ["QUEUE_URL"]
+    sqs = boto3.client("sqs")
+    for ticket in tickets:
+        sqs.send_message(QueueUrl=queue_url, MessageBody=json.dumps(ticket))
+    return len(tickets)
+
+
+def record_job_plan(job_id, day, count):
+    from botocore.exceptions import ClientError
+
+    table = dynamodb_resource().Table(os.environ["JOBS_TABLE"])
+    try:
+        table.update_item(
+            Key={"jobId": job_id},
+            UpdateExpression="SET #status = :running ADD filesTotal :count, plannedDays :daySet",
+            ConditionExpression=(
+                "#status IN (:queued, :running) AND NOT contains(plannedDays, :day)"
+            ),
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={
+                ":running": "running",
+                ":queued": "queued",
+                ":count": count,
+                ":day": day,
+                ":daySet": {day},
+            },
+            ReturnValuesOnConditionCheckFailure="ALL_OLD",
+        )
+    except ClientError as error:
+        if error.response["Error"][
+            "Code"
+        ] != "ConditionalCheckFailedException" or not error.response.get("Item"):
+            raise
+    finish_ingest_job(table, job_id)
 
 
 def handler(event: dict[str, Any] | None, context: object) -> dict[str, Any]:
@@ -96,5 +122,7 @@ def handler(event: dict[str, Any] | None, context: object) -> dict[str, Any]:
         plan["mode"] = "stub"
         return plan
     plan["enqueued"] = enqueue(plan["tickets"])
+    if plan["jobId"]:
+        record_job_plan(plan["jobId"], plan["date"], plan["enqueued"])
     plan["mode"] = "sqs"
     return plan

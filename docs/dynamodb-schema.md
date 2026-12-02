@@ -104,9 +104,11 @@ Detect creates the job on `POST /analyses`. Collect increments progress.
 | `from`, `to` | S | Inclusive UTC dates |
 | `providers` | L of S | |
 | `status` | S | `queued`, `running`, `done`, `failed` |
-| `filesTotal`, `filesDone` | N | Reader adds one to `filesDone` per ticket that carries this `jobId` |
+| `filesTotal`, `filesDone` | N | The Planner adds each day's ticket count and the Reader adds one per completed archive |
 | `created` | S | ISO-8601 timestamp, written with the job |
-| `days` | N | Days in the range, which is how many Planner invocations went out |
+| `days` | N | Number of days in the requested range |
+| `plannedDays` | SS | Dates whose ticket counts were added to `filesTotal` |
+| `completedFiles` | SS | Provider/archive pairs whose completions were added to `filesDone` |
 
 Access: GetItem for `GET /analyses/{id}`. Finding an overlapping running job
 is a Scan with `#status IN (:queued, :running)` — `status` is a reserved word.
@@ -114,10 +116,10 @@ The table stays tiny (one row per backfill), so a status GSI is optional and
 not in the template.
 
 `POST /analyses` writes the row, then invokes the Planner once per day in the
-range with that `jobId`, asynchronously. `filesTotal` therefore starts at 0:
-only the Planner knows how many tickets a day's listing produced, so adding to
-`filesTotal` is its write (Collect's TODO), the same way `filesDone` is the
-Reader's. A fan-out that fails leaves the job `failed` and answers 502.
+range with that `jobId`. The Planner marks the job running when it records
+the first ticket count. The job becomes done once every day is planned and
+all tickets are processed. An API fan-out failure marks the job failed and
+returns 502.
 
 ## Subscriptions
 

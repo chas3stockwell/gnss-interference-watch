@@ -4,12 +4,12 @@ Description: >
   GNSS Interference Watch (Northwestern CS 310). Daily UCAR radio-occultation
   ingest, density-ratio anomaly detection, GPSJam cross-check, and a REST API
   for the Leaflet map. Stub mode (the default) returns the contract shapes
-  and does not call UCAR, GPSJam, DynamoDB, SNS, or Bedrock. Detect and
-  Alert & Show call those services when StubMode is 0. Collect is still a TODO.
+  without calling external services. CollectStubMode controls UCAR ingest.
+  StubMode controls Detect and Alert & Show.
 
   Paths below are relative to this file (infra/). From the repo root:
-    sam build -t infra/template.yaml
-    sam deploy -t infra/template.yaml --guided
+    sam build --use-buildkit --build-in-source -t infra/template.yaml
+    sam deploy -t .aws-sam/build/template.yaml --guided
 
 Parameters:
   StubMode:
@@ -17,8 +17,12 @@ Parameters:
     Default: "1"
     AllowedValues: ["0", "1"]
     Description: >
-      1 (default) keeps every Lambda in stub mode. Set to 0 only after that
-      function's TODO calls to AWS and the public data hosts are implemented.
+      Stub setting for Detect and Alert & Show.
+  CollectStubMode:
+    Type: String
+    Default: "1"
+    AllowedValues: ["0", "1"]
+    Description: Set to 0 for live UCAR ingest.
   IngestScheduleExpression:
     Type: String
     Default: "cron(0 12 * * ? *)"
@@ -42,10 +46,8 @@ Conditions:
 
 Globals:
   Function:
-    Runtime: python3.12
     Architectures:
       - x86_64
-    Handler: handler.handler
     Timeout: 60
     MemorySize: 256
     Environment:
@@ -76,7 +78,7 @@ Resources:
         BlockPublicPolicy: true
         IgnorePublicAcls: true
         RestrictPublicBuckets: true
-      # Cleaned profiles: profiles/provider=.../date=.../part-0.parquet
+      # Cleaned profiles: profiles/provider=.../date=.../part-{0,1,2}.parquet
       # GPSJam cache:    gpsjam/date=.../h3_4.csv
 
   # Static website for alert-show/web. Public read is required for the S3
@@ -193,8 +195,8 @@ Resources:
     Type: AWS::SQS::Queue
     Properties:
       QueueName: !Sub "${AWS::StackName}-ingest"
-      # Must exceed the Reader timeout so a running decode is not delivered twice.
-      VisibilityTimeout: 900
+      # AWS recommends at least six times the SQS Lambda timeout.
+      VisibilityTimeout: 5400
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt IngestDLQ.Arn
         maxReceiveCount: 3
@@ -254,11 +256,18 @@ Resources:
     Properties:
       FunctionName: !Sub "${AWS::StackName}-planner"
       CodeUri: ../collect/planner/
+      Runtime: python3.12
+      Handler: handler.handler
       Description: Lists the day's UCAR level-2 files and enqueues one ticket per file.
       Timeout: 120
+      Environment:
+        Variables:
+          GNSSIW_STUB: !Ref CollectStubMode
       Policies:
         - SQSSendMessagePolicy:
             QueueName: !GetAtt IngestQueue.QueueName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
       Events:
         Daily:
           Type: Schedule
@@ -272,13 +281,14 @@ Resources:
   ReaderFunction:
     Type: AWS::Serverless::Function
     Properties:
-      FunctionName: !Sub "${AWS::StackName}-reader"
-      CodeUri: ../collect/reader/
+      FunctionName: !Sub "${AWS::StackName}-reader-image"
+      PackageType: Image
       Description: Downloads one UCAR file, tags profiles by region, writes Parquet and DailyCounts.
-      Timeout: 300
-      MemorySize: 1024
-      EphemeralStorage:
-        Size: 2048
+      Timeout: 900
+      MemorySize: 2048
+      Environment:
+        Variables:
+          GNSSIW_STUB: !Ref CollectStubMode
       Policies:
         - SQSPollerPolicy:
             QueueName: !GetAtt IngestQueue.QueueName
@@ -297,13 +307,17 @@ Resources:
             FunctionResponseTypes:
               - ReportBatchItemFailures
     Metadata:
-      BuildMethod: makefile
+      DockerContext: ..
+      Dockerfile: collect/reader/Dockerfile
+      DockerTag: gnssiw-reader
 
   DetectorFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "${AWS::StackName}-detector"
       CodeUri: ../detect/detector/
+      Runtime: python3.12
+      Handler: handler.handler
       Description: Scores each region and provider with a density ratio and a rolling z-score.
       Timeout: 120
       Policies:
@@ -321,6 +335,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${AWS::StackName}-api"
       CodeUri: ../detect/request_handler/
+      Runtime: python3.12
+      Handler: handler.handler
       Description: REST API for regions, timeseries, and backfill jobs.
       Environment:
         Variables:
@@ -383,6 +399,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${AWS::StackName}-cross-checker"
       CodeUri: ../alert-show/cross_checker/
+      Runtime: python3.12
+      Handler: handler.handler
       Description: Fuses flagged regions with GPSJam and publishes high-risk alerts.
       Timeout: 120
       Environment:
@@ -417,6 +435,8 @@ Resources:
     Properties:
       FunctionName: !Sub "${AWS::StackName}-alert-api"
       CodeUri: ../alert-show/api_handler/
+      Runtime: python3.12
+      Handler: handler.handler
       Description: REST API for hotspots and email subscriptions.
       Policies:
         - DynamoDBCrudPolicy:

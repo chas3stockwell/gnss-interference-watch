@@ -7,13 +7,10 @@ with each provider's baseline, cross-checks flagged regions against
 [GPSJam](https://gpsjam.org/) airplane reports, and can email subscribers.
 A Leaflet map is the demo client.
 
-This is a Northwestern CS 310 project. **Part 2 · Detect** and **Part 3 ·
-Alert & Show** are implemented. The Detector reads DailyCounts and writes
-ratios, z-scores, and Anomalies rows. The Cross-checker matches GPSJam,
-writes risk and `alerted`, and publishes High alerts. Collect is still the
-skeleton: calls to UCAR, the profile bucket, and SQS are marked `TODO`.
-Every part stays off AWS while `GNSSIW_STUB=1` (the deploy default) — see
-[Stub mode, part by part](#stub-mode-part-by-part).
+This is a Northwestern CS 310 project. Collect ingests UCAR archives,
+Detect scores regional counts in DynamoDB, and Alert & Show cross-checks
+flags with GPSJam and publishes High alerts. All three parts start in stub
+mode by default. See [Stub mode, part by part](#stub-mode-part-by-part).
 
 The course's three non-trivial server operations, one per teammate:
 
@@ -112,11 +109,11 @@ that row's ratio, and a region the API did not flag is drawn at its baseline
 Invoke a stub handler after `sam build`:
 
 ```bash
-sam local invoke PlannerFunction -t infra/template.yaml -e events/planner.json
-sam local invoke ReaderFunction -t infra/template.yaml -e events/reader-sqs.json
-sam local invoke DetectorFunction -t infra/template.yaml -e events/detector.json
-sam local invoke CrossCheckerFunction -t infra/template.yaml -e events/cross-checker.json
-sam local invoke RequestHandlerFunction -t infra/template.yaml -e events/api-get-regions.json
+sam local invoke PlannerFunction -t .aws-sam/build/template.yaml -e events/planner.json
+sam local invoke ReaderFunction --skip-pull-image -t .aws-sam/build/template.yaml -e events/reader-sqs.json
+sam local invoke DetectorFunction -t .aws-sam/build/template.yaml -e events/detector.json
+sam local invoke CrossCheckerFunction -t .aws-sam/build/template.yaml -e events/cross-checker.json
+sam local invoke RequestHandlerFunction -t .aws-sam/build/template.yaml -e events/api-get-regions.json
 ```
 
 `sam local invoke` needs Docker. The unit tests cover the same events
@@ -137,7 +134,7 @@ REGIONS_TABLE=<RegionsTableName> python scripts/seed_regions.py --write
 
 ## Deploy
 
-Install the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
+Install Docker and the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
 and configure the course AWS credentials. Pick one region and keep it.
 `samconfig.toml.example` assumes `us-east-1`.
 
@@ -146,11 +143,13 @@ inside the free tier; Bedrock and a long backfill are the pieces that can
 spend money.
 
 ```bash
-sam build -t infra/template.yaml
-sam deploy -t infra/template.yaml --guided
+sam build --use-buildkit --build-in-source -t infra/template.yaml
+sam deploy -t .aws-sam/build/template.yaml --guided
 ```
 
-Accept the defaults, including `StubMode=1`. `--guided` writes
+Accept the stub defaults for a dry run. SAM will prompt for an ECR image
+repository for the Reader. The function uses the `-reader-image` suffix
+when replacing the original zip-based Reader. `--guided` writes
 `samconfig.toml`, which is gitignored because it records the region and
 bucket. You can start from `samconfig.toml.example` instead.
 
@@ -190,40 +189,30 @@ a confirmation link that has to be accepted. Further subscribers go through
 `sns.subscribe` with a filter policy on `regionId` and `risk`. `confirmed` in
 that response stays false: SNS, not this API, records the click.
 
-### Switching the Reader to a container image
+### Running live Collect
 
-Real netCDF and BUFR libraries are large, so the production Reader should be
-the image in `collect/reader/Dockerfile` (build context is the repo root).
-The template uses a zip so the first `sam build` does not need Docker.
-When the decoder lands, build the image, push it to ECR, and change
-`ReaderFunction` to `PackageType: Image` with:
+Set `CollectStubMode=0` during `sam deploy --guided`. For a Collect-only
+run, keep `StubMode=1`. To try a known day before the next scheduled run,
+invoke the deployed Planner with `{"date":"2026-10-04","providers":["spire"]}`.
+Check the profiles bucket for `profiles/provider=spire/date=2026-10-04/`
+and query DailyCounts for that date. Reader failures retry through SQS and
+move to the dead-letter queue after three receives.
 
-```yaml
-Metadata:
-  Dockerfile: collect/reader/Dockerfile
-  DockerContext: ..
-  DockerTag: gnssiw-reader
-```
-
-Drop `CodeUri` and the zip `Handler` on that function. The image's `CMD`
-is already `handler.handler`.
+The Reader streams archives. In each provider/day folder, `part-0.parquet`
+contains atmPrf, `part-1.parquet` contains wetPf2, and `part-2.parquet`
+contains BUFR when published. DailyCounts uses quality-passing atmPrf
+profiles and includes zero counts for seed regions without profiles. The
+three products can contain the same occultations.
 
 ### Stub mode, part by part
 
-`StubMode` is one stack-wide parameter, so flipping it to `0` turns every
-part live at once.
-
-| Part | At `StubMode=0` |
+| Setting | Live behavior |
 | --- | --- |
-| Collect | Still a TODO. The Planner's `enqueue` and the Reader's `persist` raise `NotImplementedError`; the Reader reports that as an SQS batch failure, so the message retries and then lands in the DLQ. |
-| Detect | Implemented. The Detector reads DailyCounts and writes ratios, z-scores, and Anomalies rows; the API reads and writes Regions, DailyCounts, and Jobs, and `POST /analyses` invokes the Planner. |
-| Alert & Show | Implemented. The Cross-checker downloads and caches that day's GPSJam CSV, matches H3 centroids to region boxes, writes overlap, correlation, risk, summary, and `alerted` onto Anomalies, and publishes High alerts to SNS. `GET /hotspots` reads Anomalies. `POST /subscriptions` stores the row and subscribes the address. `ENABLE_BEDROCK=1` asks Bedrock for the summary and keeps the placeholder if the model fails. |
+| `CollectStubMode=0` | The Planner lists UCAR archives and sends SQS tickets. The Reader writes Parquet and daily counts and records backfill progress. |
+| `StubMode=0` | Detect reads DailyCounts and writes scores and anomalies. Alert & Show fetches GPSJam, serves hotspots, and publishes High alerts. |
 
-So Detect is live and harmless on an empty set of tables — it scores nothing
-until Collect fills DailyCounts. Until Collect lands, the ways to put rows in
-are `aws dynamodb put-item` (or a small script) for a demo window, and
-`sam local invoke DetectorFunction -e events/detector.json`, which scores the
-numbers in the event without touching DynamoDB.
+Set both parameters to `0` for the full workflow. `ENABLE_BEDROCK=1` is
+optional and uses the template summary if the model call fails.
 
 ## API
 
@@ -318,8 +307,8 @@ https://data.cosmic.ucar.edu/gnss-ro/cosmic2/nrt/level2/{YYYY}/{DDD}/
 ```
 
 `DDD` is the day of year. Each directory holds that day's `atmPrf`, `wetPf2`,
-and BUFR files. The stub enqueues the directory URL; the real Planner lists
-it and enqueues one ticket per file.
+and BUFR files. The stub returns directory URLs for testing. The live
+Planner lists the directory and sends one ticket per supported archive.
 
 Seed boxes (approximate, non-overlapping) are `baltic`, `black-sea`,
 `north-atlantic`, and `north-pacific`. Tighten them against a coastline
@@ -351,7 +340,7 @@ Milestone 1:
 Milestone 2, done when:
 
 - [ ] The daily timer runs with nobody starting it.
-- [ ] One ticket per level-2 file appears in SQS (the directory listing TODO).
+- [ ] One ticket per supported level-2 archive appears in SQS.
 - [ ] A bad file lands in the dead-letter queue instead of stopping the batch.
 - [ ] Parquet for one full day is in S3 under `profiles/provider=.../date=.../part-0.parquet`.
 - [ ] Counts for the Baltic, the Black Sea, and both controls are in `DailyCounts`.

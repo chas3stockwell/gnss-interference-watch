@@ -7,7 +7,7 @@ architecture diagram, API, and teammate checklists are in README.md.
 Requirements
 - Python 3.12
 - AWS SAM CLI and the AWS CLI, with course AWS credentials configured
-- Docker, only when you switch the Reader Lambda to its container image
+- Docker, to build the Reader Lambda image
 
 Run the tests
     python3 -m venv .venv
@@ -25,21 +25,18 @@ colors until config.js sets GNSSIW_API_BASE, or you open the page with
 ?api=https://... (the publish script writes config.js on S3).
 
 Deploy
-    sam build -t infra/template.yaml
-    sam deploy -t infra/template.yaml --guided
-Set an AWS budget alarm before the first backfill. Sample events for
-`sam local invoke` are in events/.
+    sam build --use-buildkit --build-in-source -t infra/template.yaml
+    sam deploy -t .aws-sam/build/template.yaml --guided
 
-StubMode is one stack-wide parameter. Detect and Alert & Show are implemented
-and run against DynamoDB (and, for Alert & Show, GPSJam, S3, and SNS) at
-StubMode=0. Collect still raises NotImplementedError there, and the Reader
-turns that into an SQS retry, so leave StubMode at 1 until Collect lands.
-Seed the Regions table with
+Set an AWS budget alarm before the first backfill. Sample events for
+`sam local invoke` are in events/. Set CollectStubMode=0 for live UCAR
+ingest and StubMode=0 for live Detect and Alert & Show.
+
+Seed Regions with
     REGIONS_TABLE=<RegionsTableName> python3 scripts/seed_regions.py --write
 Publish the map with
     WEBSITE_BUCKET=<WebsiteBucketName> API_BASE_URL=<ApiBaseUrl> \
       python3 scripts/publish_site.py --write
 
-There are no credentials and no data files in this tree. UCAR is still a
-Collect TODO. GPSJam is fetched at runtime by the Cross-checker when
-StubMode is 0.
+Collect fetches UCAR archives at runtime. Alert & Show downloads GPSJam
+data in live mode.
