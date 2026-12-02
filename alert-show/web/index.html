@@ -51,10 +51,8 @@
         <span><i class="swatch high"></i> ratio &lt; 0.4</span>
       </div>
     </footer>
-    <!-- Paste the ApiBaseUrl output here, with no trailing slash, to read live hotspots. -->
-    <script>
-      window.GNSSIW_API_BASE = "";
-    </script>
+    <!-- config.js sets GNSSIW_API_BASE. scripts/publish_site.py writes the deployed URL. -->
+    <script src="config.js"></script>
     <script
       src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
       integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="

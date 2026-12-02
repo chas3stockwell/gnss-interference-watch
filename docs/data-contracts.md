@@ -93,7 +93,7 @@ UpdateItem so neither clears the other's attributes.
   "z": -4.2,
   "flagged": true,
   "gpsjamOverlap": 0.42,
-  "correlation": 0.8,
+  "correlation": -0.8,
   "streakDays": 5,
   "risk": "High",
   "summary": "Baltic Sea profiles are at 0.14× the expected rate and GPSJam high-overlap is 42%. Risk is High.",
@@ -108,7 +108,7 @@ optional maps on that same event:
 ```json
 {
   "gpsjamOverlap": {"baltic": 0.42},
-  "correlation": {"baltic": 0.8},
+  "correlation": {"baltic": -0.8},
   "streakDays": {"baltic#planetiq": 5},
   "scales": {"planetiq": 0.98},
   "skipped": [{"regionId": "baltic", "provider": "cosmic2", "reason": "..."}]
@@ -123,11 +123,20 @@ multiplier per provider, and `skipped` lists the region/provider pairs that
 cannot be scored at all — COSMIC-2 flies at 24° inclination, so it never sees
 the Baltic.
 
-Until GPSJam is downloaded, missing overlap is `0`, which cannot score
-`High`. That is deliberate: a provider outage alone must not email anyone.
-The fitted scale works the same way from the other side: an outage drags the
-controls down with the hotspots, so the ratios stay near 1.0 and nothing is
-flagged in the first place.
+In stub mode, or when the event does not carry `gpsjamOverlap` and nothing
+is injected, missing overlap is `0`, which cannot score `High`. That is
+deliberate: a provider outage alone must not email anyone. At `StubMode=0`
+the Cross-checker downloads the day's CSV (see below) instead of leaving the
+overlap at 0. The fitted scale works the same way from the other side: an
+outage drags the controls down with the hotspots, so the ratios stay near
+1.0 and nothing is flagged in the first place.
+
+`correlation` is the Pearson coefficient of that region and provider's
+recent ratios against the GPSJam overlap of the same days. Only days whose
+CSV is already in the cache are paired, and fewer than three pairs leaves it
+null. Jamming lowers the ratio while overlap rises, so a real agreement is
+usually negative, which is why the example is `-0.8`. An event that passes
+`correlation` already filled in is used as given and is not recomputed.
 
 ## Risk rule
 
@@ -138,7 +147,12 @@ flagged in the first place.
 | Low | every other row |
 
 The shared topic emails `High` only. `alerted: true` suppresses a second
-email for the same ongoing event.
+email for the same ongoing event. The Cross-checker treats the event as
+already alerted when this row, or any earlier day in its streak, has the
+flag. A day that is no longer flagged clears the flag on that row (UpdateItem
+of `alerted`, `risk`, and `flagged` only) so a later, separate event can
+email again. Re-running the Detector uses UpdateItem too, so it does not
+wipe the flag between the two states.
 
 ## GPSJam file
 
@@ -146,13 +160,21 @@ Confirm the header and the site's terms before the scheduled job downloads it.
 
 * Manifest: `https://gpsjam.org/data/manifest.csv`
 * Day file: `https://gpsjam.org/data/YYYY-MM-DD-h3_4.csv`
+* The body is gzip (`Content-Encoding: gzip`) even when the client did not ask. Decode it before parsing.
 * Header: `hex,count_good_aircraft,count_bad_aircraft`
 * Cells are H3 resolution 4.
 * Bad-aircraft fraction: `(count_bad_aircraft - 1) / (count_good_aircraft + count_bad_aircraft)`.
 * High is above 10%, medium is 2% through 10%, low is below 2%.
 
-Overlap is the fraction of a region's cells that are high. Cache the CSV at
-`gpsjam/date=YYYY-MM-DD/h3_4.csv` in the profiles bucket.
+Overlap is the fraction of a region's cells that are high. A cell counts
+for a region when its H3 resolution-4 centroid falls inside the box; other
+resolutions are skipped. The 0.10 gate is unchanged. The public file for
+2026-10-04 put about 9.9% of the Baltic box's cells in the high bin and
+about 27% of the Black Sea box, with both controls at 0, so that one Baltic
+day would stay Medium until the box or the gate is tuned. Cache the CSV at
+`gpsjam/date=YYYY-MM-DD/h3_4.csv` in the profiles bucket. The Cross-checker
+writes the object only after the header parses, and a later run of the same
+day reads it back instead of downloading again.
 
 ## Regions
 

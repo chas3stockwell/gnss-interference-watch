@@ -1,8 +1,9 @@
-"""DynamoDB access for the tables Detect owns or reads (Part 2 · Detect).
+"""DynamoDB access for the tables the Lambdas share.
 
-One class, :class:`DetectStore`, wraps the four tables the Detector, the
-request handler, and ``scripts/seed_regions.py`` touch: Regions, DailyCounts,
-Anomalies, and Jobs. Keys and attribute names are ``docs/dynamodb-schema.md``.
+One class, :class:`DetectStore`, wraps Regions, DailyCounts, Anomalies, Jobs,
+and Subscriptions. Detect built it; Alert & Show uses the same Anomalies
+writes (UpdateItem, so ``alerted`` survives a Detector re-run) and adds the
+Subscriptions table. Keys and attribute names are ``docs/dynamodb-schema.md``.
 
 Two rules shape this module:
 
@@ -29,6 +30,7 @@ REGIONS_TABLE_ENV = "REGIONS_TABLE"
 DAILY_COUNTS_TABLE_ENV = "DAILY_COUNTS_TABLE"
 ANOMALIES_TABLE_ENV = "ANOMALIES_TABLE"
 JOBS_TABLE_ENV = "JOBS_TABLE"
+SUBSCRIPTIONS_TABLE_ENV = "SUBSCRIPTIONS_TABLE"
 
 # Jobs that still own queue traffic, so a new overlapping range is a 409.
 OPEN_JOB_STATUSES: tuple[str, ...] = ("queued", "running")
@@ -144,11 +146,13 @@ class DetectStore:
         daily_counts: Any = None,
         anomalies: Any = None,
         jobs: Any = None,
+        subscriptions: Any = None,
     ) -> None:
         self.regions = regions
         self.daily_counts = daily_counts
         self.anomalies = anomalies
         self.jobs = jobs
+        self.subscriptions = subscriptions
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "DetectStore | None":
@@ -163,6 +167,7 @@ class DetectStore:
             "daily_counts": environ.get(DAILY_COUNTS_TABLE_ENV, ""),
             "anomalies": environ.get(ANOMALIES_TABLE_ENV, ""),
             "jobs": environ.get(JOBS_TABLE_ENV, ""),
+            "subscriptions": environ.get(SUBSCRIPTIONS_TABLE_ENV, ""),
         }
         if not any(names.values()):
             return None
@@ -277,15 +282,37 @@ class DetectStore:
             ExpressionAttributeValues=to_dynamo(values),
         )
 
-    def query_anomalies(self, day: str) -> list[dict[str, Any]]:
-        """Every anomaly row stored for one day."""
+    def get_anomaly(self, day: str, sk: str) -> dict[str, Any] | None:
+        """One Anomalies row, or ``None`` when that day and region were not stored."""
         table = self._table("anomalies", ANOMALIES_TABLE_ENV)
-        page = table.query(
-            KeyConditionExpression="#date = :date",
-            ExpressionAttributeNames={"#date": "date"},
-            ExpressionAttributeValues={":date": day},
-        )
-        return [from_dynamo(dict(item)) for item in page.get("Items") or []]
+        item = table.get_item(Key={"date": day, "sk": sk}).get("Item")
+        return None if item is None else from_dynamo(dict(item))
+
+    def query_anomalies(self, day: str) -> list[dict[str, Any]]:
+        """Every anomaly row stored for one day, sort key ascending."""
+        table = self._table("anomalies", ANOMALIES_TABLE_ENV)
+        kwargs: dict[str, Any] = {
+            "KeyConditionExpression": "#date = :date",
+            "ExpressionAttributeNames": {"#date": "date"},
+            "ExpressionAttributeValues": {":date": day},
+        }
+        items: list[Mapping[str, Any]] = []
+        while True:
+            page = table.query(**kwargs)
+            items.extend(page.get("Items") or [])
+            start_key = page.get("LastEvaluatedKey")
+            if not start_key:
+                break
+            kwargs["ExclusiveStartKey"] = start_key
+        rows = [from_dynamo(dict(item)) for item in items]
+        return sorted(rows, key=lambda row: str(row.get("sk", "")))
+
+    # --- Subscriptions ---------------------------------------------------
+
+    def put_subscription(self, item: Mapping[str, Any]) -> None:
+        """Write one Subscriptions row. PutItem: the id is new, so nothing is merged."""
+        table = self._table("subscriptions", SUBSCRIPTIONS_TABLE_ENV)
+        table.put_item(Item=to_dynamo(dict(item)))
 
     # --- Jobs ------------------------------------------------------------
 

@@ -70,7 +70,7 @@ paths:
         - $ref: "#/components/parameters/ToDate"
       responses:
         "200":
-          description: One point per day in the range. Points are empty until DailyCounts is wired.
+          description: One point per day in the range, from DailyCounts.
           content:
             application/json:
               schema:
@@ -83,7 +83,7 @@ paths:
     get:
       tags: [Alert]
       operationId: listHotspots
-      summary: Regions flagged on a day, with GPSJam overlap and risk.
+      summary: Regions flagged on a day, read from the Anomalies table.
       parameters:
         - name: date
           in: query
@@ -451,3 +451,12 @@ components:
           enum: [Low, Medium, High]
         confirmed:
           type: boolean
+          description: >
+            Always false in this response. SNS confirms the address itself;
+            this service does not observe that click.
+        snsSubscriptionArn:
+          type: string
+          description: Present once sns.subscribe has been called. PendingConfirmation until the link is accepted.
+        created:
+          type: string
+          format: date-time

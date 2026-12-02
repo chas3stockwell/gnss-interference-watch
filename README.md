@@ -7,12 +7,12 @@ with each provider's baseline, cross-checks flagged regions against
 [GPSJam](https://gpsjam.org/) airplane reports, and can email subscribers.
 A Leaflet map is the demo client.
 
-This is a Northwestern CS 310 project. **Part 2 · Detect is implemented**:
-the Detector reads DailyCounts, scores the latitude-band baseline and the
-rolling z-score, and writes ratios, z-scores, and Anomalies rows, and the
-Detect API reads and writes its tables. Parts 1 and 3 are still the skeleton:
-calls to UCAR, GPSJam, S3, SQS, SNS, and Bedrock are marked `TODO`. Every
-part stays off AWS while `GNSSIW_STUB=1` (the deploy default) — see
+This is a Northwestern CS 310 project. **Part 2 · Detect** and **Part 3 ·
+Alert & Show** are implemented. The Detector reads DailyCounts and writes
+ratios, z-scores, and Anomalies rows. The Cross-checker matches GPSJam,
+writes risk and `alerted`, and publishes High alerts. Collect is still the
+skeleton: calls to UCAR, the profile bucket, and SQS are marked `TODO`.
+Every part stays off AWS while `GNSSIW_STUB=1` (the deploy default) — see
 [Stub mode, part by part](#stub-mode-part-by-part).
 
 The course's three non-trivial server operations, one per teammate:
@@ -57,7 +57,7 @@ detect/detector/            Step Functions state 1: ratio and z-score
 detect/request_handler/     GET/POST /regions, /regions/{id}/timeseries, /analyses
 alert-show/cross_checker/   Step Functions state 2: GPSJam fusion and alerts
 alert-show/api_handler/     GET /hotspots, POST /subscriptions
-alert-show/web/             Leaflet map (illustrative October colors until the API is set)
+alert-show/web/             Leaflet map. Illustrative October colors until GNSSIW_API_BASE is set
 shared/python/gnssiw/       Keys, regions, scoring, GPSJam and UCAR URL helpers
 shared/python/gnssiw/store.py  DynamoDB access for Regions, DailyCounts, Anomalies, Jobs
 infra/template.yaml         SAM template (queue, DLQ, tables, functions, API, state machine)
@@ -89,7 +89,8 @@ ruff format --check .
 
 `make test` and `make lint` run the same checks.
 
-Map (the page loads `regions.json`, so open it through a local server):
+Map (the page loads `regions.json` and `config.js`, so open it through a
+local server):
 
 ```bash
 cd alert-show/web
@@ -98,9 +99,15 @@ python3 -m http.server 8080
 
 Open <http://localhost:8080>. Drag the October 2026 slider: the Baltic and
 Black Sea turn red after 4 October, and the two control regions stay green.
-Those colors are an illustrative pattern, not measurements. Paste the
-deployed `ApiBaseUrl` into `window.GNSSIW_API_BASE` in `index.html` when
-`GET /hotspots` returns real rows.
+Those colors are an illustrative pattern, not measurements.
+
+To color from a live or local `GET /hotspots`, set the API base in one of
+two places. `config.js` sets `window.GNSSIW_API_BASE` (empty in git;
+`scripts/publish_site.py` writes the deployed `ApiBaseUrl` into the copy on
+S3). A page can also be opened as `http://localhost:8080/?api=http://localhost:9000`,
+which wins over `config.js`. With a base set, a region in the response uses
+that row's ratio, and a region the API did not flag is drawn at its baseline
+(green). If the request fails, the page falls back to the illustrative pattern.
 
 Invoke a stub handler after `sam build`:
 
@@ -151,25 +158,37 @@ Useful outputs:
 
 | Output | Use |
 | --- | --- |
-| `ApiBaseUrl` | Paste into `alert-show/web/index.html` as `GNSSIW_API_BASE` |
+| `ApiBaseUrl` | `API_BASE_URL` for `scripts/publish_site.py`, which writes it into `config.js` |
 | `IngestQueueUrl` / `IngestDlqUrl` | Watch tickets drain, and confirm a bad file reaches the DLQ |
 | `RegionsTableName` | `REGIONS_TABLE` for `scripts/seed_regions.py --write` |
 | `DailyCountsTableName` / `AnomaliesTableName` / `JobsTableName` | Inspect rows with `aws dynamodb` while demoing |
-| `ProfilesBucketName` | Parquet and the GPSJam cache |
-| `WebsiteBucketName` | Sync `alert-show/web/` here once static hosting is enabled |
+| `ProfilesBucketName` | Parquet and the GPSJam cache (`gpsjam/date=.../h3_4.csv`) |
+| `WebsiteBucketName` | `WEBSITE_BUCKET` for `scripts/publish_site.py` |
+| `WebsiteUrl` | S3 website endpoint, after the publish script has uploaded the page |
 | `AnalysisStateMachineArn` | The daily Detect → Cross-check run |
 
-The website bucket is private. Turn on static website hosting or CloudFront
-when the demo should be public, then `aws s3 sync alert-show/web s3://<WebsiteBucketName>/`.
+The website bucket has static hosting and a public-read object policy. The
+bucket starts empty. Publish the map, and point it at the API, with:
+
+```bash
+WEBSITE_BUCKET=<WebsiteBucketName> API_BASE_URL=<ApiBaseUrl> \
+  python scripts/publish_site.py --write
+```
+
+Open `WebsiteUrl` after that. An account-level block on public buckets will
+reject the bucket policy; this template only relaxes the block on the
+website bucket itself.
 
 Schedules, in UTC: the Planner at 12:00, and the state machine at 13:30.
 Both default the date to yesterday, because UCAR publishes a day after it
 closes. The gap assumes the queue has drained; gating the Detector on an
 empty queue is still a TODO.
 
-`AlertEmail` subscribes one address at deploy time. AWS sends a confirmation
-link that has to be accepted. Further subscribers go through
-`POST /subscriptions` once that TODO calls `sns.subscribe`.
+`AlertEmail` subscribes one address at deploy time, with no filter. AWS sends
+a confirmation link that has to be accepted. Further subscribers go through
+`POST /subscriptions`, which writes the Subscriptions row and calls
+`sns.subscribe` with a filter policy on `regionId` and `risk`. `confirmed` in
+that response stays false: SNS, not this API, records the click.
 
 ### Switching the Reader to a container image
 
@@ -198,7 +217,7 @@ part live at once.
 | --- | --- |
 | Collect | Still a TODO. The Planner's `enqueue` and the Reader's `persist` raise `NotImplementedError`; the Reader reports that as an SQS batch failure, so the message retries and then lands in the DLQ. |
 | Detect | Implemented. The Detector reads DailyCounts and writes ratios, z-scores, and Anomalies rows; the API reads and writes Regions, DailyCounts, and Jobs, and `POST /analyses` invokes the Planner. |
-| Alert & Show | Still a TODO for GPSJam and `sns.publish`. |
+| Alert & Show | Implemented. The Cross-checker downloads and caches that day's GPSJam CSV, matches H3 centroids to region boxes, writes overlap, correlation, risk, summary, and `alerted` onto Anomalies, and publishes High alerts to SNS. `GET /hotspots` reads Anomalies. `POST /subscriptions` stores the row and subscribes the address. `ENABLE_BEDROCK=1` asks Bedrock for the summary and keeps the placeholder if the model fails. |
 
 So Detect is live and harmless on an empty set of tables — it scores nothing
 until Collect fills DailyCounts. Until Collect lands, the ways to put rows in
@@ -222,8 +241,9 @@ numbers in the event without touching DynamoDB.
 day in the range, asynchronously, with the new `jobId`; `filesTotal` stays 0
 until the Planner reports its ticket count. Query `provider` is `planetiq`,
 `spire`, or `cosmic2`. Timeseries points come from DailyCounts, with a null
-`ratio` and `z` on days the Detector has not scored. Hotspots stay empty
-until Anomalies is queried (Alert & Show). Status codes are what the tests
+`ratio` and `z` on days the Detector has not scored. Hotspots are the flagged
+Anomalies rows for that day (empty when the table has none, and empty in stub
+mode when no store is injected). Status codes are what the tests
 lock in, and `POST /analyses` also answers 502 if the Planner fan-out fails,
 leaving the job `failed`.
 
@@ -274,14 +294,20 @@ definition.
   `streakDays` map, which is what the Cross-checker's two-day rule reads.
 - **Risk** is High only when the drop is strong, GPSJam overlap is at least
   0.10, and the streak is at least 2 days. A provider outage with no GPSJam
-  agreement stays Medium and does not email. The topic sends High only, and
-  `alerted` blocks a second email for the same ongoing event.
+  agreement stays Medium and does not email. The topic sends High only.
+  `alerted` blocks a second email for the same ongoing event, including the
+  next day of a streak that already sent one. A day that is no longer flagged
+  clears that row's flag so a later event can email again.
 
 GPSJam files, as published in late 2026: `https://gpsjam.org/data/YYYY-MM-DD-h3_4.csv`
 with header `hex,count_good_aircraft,count_bad_aircraft` (H3 resolution 4).
 Confirm the header and the site's terms before the scheduled download.
 `gnssiw.gpsjam` implements their bad-aircraft fraction,
-`(bad - 1) / (good + bad)`, and the 2% / 10% color cutoffs.
+`(bad - 1) / (good + bad)`, and the 2% / 10% color cutoffs. The Cross-checker
+downloads a missing day into `gpsjam/date=YYYY-MM-DD/h3_4.csv` on the profiles
+bucket, keeps the object only when the header parses, and scores a cell when
+its resolution-4 centroid sits inside the region box. Correlation is the
+Pearson r of recent ratios against those daily overlaps (often negative).
 
 UCAR level-2 directories:
 
@@ -353,18 +379,19 @@ Collect's rows:
 
 Milestone 1:
 
-- [ ] Cross-checker on `events/cross-checker.json` returns one High notification. Publishing it is still the SNS TODO.
-- [ ] The local map loads, the slider moves, hotspots go red, controls stay green.
-- [ ] `POST /subscriptions` returns 201 with `confirmed: false`.
+- [x] Cross-checker on `events/cross-checker.json` returns one High notification, and a live run publishes it (`sns.publish`, message attributes `regionId` and `risk`).
+- [x] The local map loads, the slider moves, hotspots go red, controls stay green. With `?api=` or `GNSSIW_API_BASE` set, colors follow `GET /hotspots` instead of the illustrative pattern.
+- [x] `POST /subscriptions` returns 201 with `confirmed: false`. A live run also PutItems the row and calls `sns.subscribe`.
 
-Milestone 2, done when:
+Milestone 2, code complete; the unchecked boxes need a real AWS deploy (and,
+for the email, someone accepting the SNS confirmation):
 
-- [ ] A day's GPSJam CSV is downloaded, cached, and matched to our regions (H3 centroid against the box).
-- [ ] Every flagged anomaly has a risk score, overlap, and summary.
-- [ ] A test subscriber receives an email for a known event, such as the Baltic in October 2026, after accepting the SNS confirmation.
-- [ ] The same ongoing event does not send a second email (`alerted`).
-- [ ] The map is served from S3, colors follow the live ratio, and the slider still works.
-- [ ] Optional: `ENABLE_BEDROCK=1` replaces the placeholder summary with two sentences, and a model error falls back to the placeholder.
+- [x] A day's GPSJam CSV is downloaded, cached at `gpsjam/date=.../h3_4.csv`, and matched to regions by H3 resolution-4 centroid. Tests use a fake fetch and a fake bucket. The public `2026-10-04` file was fetched once while writing this: the header matches, the body is gzip, and the parser accepts it. That fetch was not the Lambda.
+- [x] Every flagged anomaly is written with a risk score, overlap, correlation (when three cached days line up), and summary. UpdateItem, so the Detector's count and ratio and the `alerted` flag survive.
+- [ ] A test subscriber receives an email for a known event, such as the Baltic in October 2026, after accepting the SNS confirmation. *(The publish path is covered by tests against a fake SNS client. An inbox was not checked.)*
+- [x] The same ongoing event does not send a second email. A re-run reads `alerted` off the Anomalies row, and the next day of the same streak is suppressed too. Returning the region to unflagged clears the flag, so a later event can alert.
+- [ ] The map is served from S3, colors follow the live ratio, and the slider still works. *(Hosting, the public-read policy, `WebsiteUrl`, and `scripts/publish_site.py` are in the template. The slider and the live-ratio colors were checked in a browser against a local API. Nothing was uploaded to S3.)*
+- [x] Optional: `ENABLE_BEDROCK=1` replaces the placeholder summary with the model text, and a model error falls back to the placeholder. Tests inject a fake client. A real Bedrock model was not called.
 
 ### Course artifacts for Milestone 2
 
