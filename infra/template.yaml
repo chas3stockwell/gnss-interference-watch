@@ -3,8 +3,9 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   GNSS Interference Watch (Northwestern CS 310). Daily UCAR radio-occultation
   ingest, density-ratio anomaly detection, GPSJam cross-check, and a REST API
-  for the Leaflet map. Skeleton defaults to stub mode: Lambdas return the
-  contract shapes and do not call UCAR, GPSJam, or Bedrock.
+  for the Leaflet map. Stub mode (the default) returns the contract shapes
+  and does not call UCAR, GPSJam, DynamoDB, SNS, or Bedrock. Detect and
+  Alert & Show call those services when StubMode is 0. Collect is still a TODO.
 
   Paths below are relative to this file (infra/). From the repo root:
     sam build -t infra/template.yaml
@@ -78,6 +79,11 @@ Resources:
       # Cleaned profiles: profiles/provider=.../date=.../part-0.parquet
       # GPSJam cache:    gpsjam/date=.../h3_4.csv
 
+  # Static website for alert-show/web. Public read is required for the S3
+  # website endpoint; the objects themselves are uploaded by
+  # scripts/publish_site.py, which also writes config.js from ApiBaseUrl.
+  # Account-level "block public access" will still refuse this policy — turn
+  # that off for this bucket only if the deploy fails on the bucket policy.
   WebsiteBucket:
     Type: AWS::S3::Bucket
     Properties:
@@ -85,14 +91,29 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
-        BlockPublicPolicy: true
+        BlockPublicPolicy: false
         IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      # TODO(Alert & Show): host alert-show/web here (static website or
-      # CloudFront) once the demo should be public. The bucket stays private
-      # until that step so a first deploy does not publish the page.
+        RestrictPublicBuckets: false
+      WebsiteConfiguration:
+        IndexDocument: index.html
+
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadWebsite
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "${WebsiteBucket.Arn}/*"
 
   RegionsTable:
     Type: AWS::DynamoDB::Table
@@ -364,15 +385,30 @@ Resources:
       CodeUri: ../alert-show/cross_checker/
       Description: Fuses flagged regions with GPSJam and publishes high-risk alerts.
       Timeout: 120
+      Environment:
+        Variables:
+          BEDROCK_MODEL_ID: amazon.nova-micro-v1:0
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref AnomaliesTable
-        - DynamoDBCrudPolicy:
-            TableName: !Ref SubscriptionsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref DailyCountsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref RegionsTable
         - S3CrudPolicy:
             BucketName: !Ref ProfilesBucket
         - SNSPublishMessagePolicy:
             TopicName: !GetAtt AlertTopic.TopicName
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: BedrockSummary
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:Converse
+              Resource:
+                - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/*"
+                - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*"
     Metadata:
       BuildMethod: makefile
 
@@ -540,6 +576,12 @@ Outputs:
     Value: !Ref ProfilesBucket
   WebsiteBucketName:
     Value: !Ref WebsiteBucket
+  WebsiteUrl:
+    Description: >
+      S3 website endpoint for the map. Objects are not in the bucket until
+      scripts/publish_site.py --write runs; that script sets GNSSIW_API_BASE
+      from ApiBaseUrl.
+    Value: !GetAtt WebsiteBucket.WebsiteURL
   AlertTopicArn:
     Value: !Ref AlertTopic
   AnalysisStateMachineArn:

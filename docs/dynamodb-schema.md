@@ -133,20 +133,23 @@ Owned by Alert & Show.
 | `email` | S | |
 | `regionIds` | L of S | Empty means "not stored"; omitted in the request means all seed regions |
 | `minRisk` | S | Default `High` |
-| `confirmed` | BOOL | False until the subscriber accepts the SNS confirmation email |
-| `snsSubscriptionArn` | S | TODO: store the ARN returned by `sns.subscribe` |
+| `confirmed` | BOOL | Stays false. SNS sends the confirmation email; there is no webhook here that sees the click, so this column does not flip. Delivery still waits on that click, which SNS enforces itself. |
+| `snsSubscriptionArn` | S | Whatever `sns.subscribe` returned. For email that is `PendingConfirmation` until the link is accepted. |
+| `created` | S | ISO-8601 timestamp, written with the row |
 
 ## How email filtering works
 
-There is one SNS topic, `alerts`. A message published to it is delivered to
-every confirmed subscription. Per-subscriber `regionIds` and `minRisk` need
-an SNS filter policy on each subscription (message attributes `regionId` and
-`risk`) so a Baltic-only subscriber does not receive a Black Sea email.
+There is one SNS topic, `alerts`. The Cross-checker publishes one message per
+new High region, with message attributes `regionId` and `risk`.
+`POST /subscriptions` sets a filter policy on those attributes: `regionId`
+is the requested list, and `risk` is every level at or above `minRisk`. A
+Baltic-only subscriber therefore does not receive a Black Sea email. The
+address in the `AlertEmail` parameter is subscribed without a filter.
 
-Until that policy is set, the Cross-checker publishes only `High` alerts and
-the demo topic receives each of them once. `should_notify` in
-`gnssiw.risk` is the rule the filter should implement, including the
-`alerted` flag that blocks a second email for the same ongoing event.
+`should_notify` in `gnssiw.risk` is the publish rule, including the
+`alerted` flag. The Cross-checker also looks back across the streak, so the
+second day of the same event does not send another email, and it clears the
+flag when that day's row is no longer flagged.
 
 ## Related objects that are not DynamoDB
 
@@ -154,6 +157,6 @@ the demo topic receives each of them once. `should_notify` in
 | --- | --- |
 | Cleaned profiles | `s3://<profiles>/profiles/provider=<p>/date=<d>/part-0.parquet` |
 | GPSJam cache | `s3://<profiles>/gpsjam/date=<d>/h3_4.csv` |
-| Demo site | `s3://<website>/` once static hosting is turned on (`alert-show/web/`) |
+| Demo site | `s3://<website>/` (`alert-show/web/`), website hosting on, public read. `scripts/publish_site.py` uploads it and writes `config.js`. |
 | Ingest queue | one ticket per file; 3 receives, then the DLQ |
 | Alert topic | one `High` alert per ongoing event |

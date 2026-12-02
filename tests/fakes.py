@@ -1,10 +1,14 @@
-"""In-memory stand-ins for the boto3 DynamoDB ``Table`` resource.
+"""In-memory stand-ins for the AWS surfaces the handlers call.
 
 ``gnssiw.store`` writes its key conditions and updates as expression strings
 and never imports boto3 outside :func:`gnssiw.store.dynamodb_resource`, so a
 dict-backed table is enough to exercise the real code paths. The fake stores
 numbers as :class:`~decimal.Decimal`, the way DynamoDB returns them, which is
 what makes ``from_dynamo`` worth testing.
+
+:class:`FakeTextStore`, :class:`FakeSns`, and :class:`FakeBedrock` stand in
+for the GPSJam cache, ``sns.publish`` / ``sns.subscribe``, and Bedrock
+``converse``. None of them import boto3.
 
 Only the expression shapes ``gnssiw.store`` actually sends are supported:
 
@@ -144,8 +148,9 @@ def detect_store(
     counts: list[dict[str, Any]] | None = None,
     anomalies: list[dict[str, Any]] | None = None,
     jobs: list[dict[str, Any]] | None = None,
+    subscriptions: list[dict[str, Any]] | None = None,
 ):
-    """A :class:`gnssiw.store.DetectStore` over four fake tables."""
+    """A :class:`gnssiw.store.DetectStore` over five fake tables."""
     from gnssiw.store import DetectStore
 
     return DetectStore(
@@ -153,7 +158,54 @@ def detect_store(
         daily_counts=FakeTable("pk", "date", items=counts),
         anomalies=FakeTable("date", "sk", items=anomalies),
         jobs=FakeTable("jobId", items=jobs),
+        subscriptions=FakeTable("subscriptionId", items=subscriptions),
     )
+
+
+class FakeTextStore:
+    """Object store with ``get_text`` / ``put_text``, for the GPSJam cache."""
+
+    def __init__(self, objects: dict[str, str] | None = None) -> None:
+        self.objects = dict(objects or {})
+        self.puts: list[str] = []
+
+    def get_text(self, key: str) -> str | None:
+        return self.objects.get(key)
+
+    def put_text(self, key: str, text: str) -> None:
+        self.puts.append(key)
+        self.objects[key] = text
+
+
+class FakeSns:
+    """Records ``publish`` and ``subscribe`` calls and returns stable ids."""
+
+    def __init__(self) -> None:
+        self.published: list[dict[str, Any]] = []
+        self.subscriptions: list[dict[str, Any]] = []
+
+    def publish(self, **kwargs: Any) -> dict[str, str]:
+        self.published.append(kwargs)
+        return {"MessageId": f"msg-{len(self.published)}"}
+
+    def subscribe(self, **kwargs: Any) -> dict[str, str]:
+        self.subscriptions.append(kwargs)
+        return {"SubscriptionArn": "PendingConfirmation"}
+
+
+class FakeBedrock:
+    """``converse`` either returns ``text`` or raises ``error``."""
+
+    def __init__(self, text: str | None = None, error: Exception | None = None) -> None:
+        self.text = text
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def converse(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return {"output": {"message": {"content": [{"text": self.text or ""}]}}}
 
 
 class RecordingPlanner:

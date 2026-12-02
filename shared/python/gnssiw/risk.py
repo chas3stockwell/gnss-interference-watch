@@ -71,9 +71,10 @@ def assign_risk(
 def should_notify(*, risk: str, min_risk: str, already_alerted: bool) -> bool:
     """Whether this anomaly should send a new alert.
 
-    ``already_alerted`` stops a second email for the same ongoing event.
-    Clearing it when the region returns to Low is a Part 3 TODO, so a later
-    separate event can alert again.
+    ``already_alerted`` stops a second email for the same ongoing event. The
+    Cross-checker sets that from this row or from an earlier day in the
+    streak, and clears it when the region is back to Low so a later, separate
+    event can alert again.
     """
     if risk not in _RISK_ORDER:
         raise ValueError(f"unknown risk: {risk!r}")
@@ -85,8 +86,27 @@ def should_notify(*, risk: str, min_risk: str, already_alerted: bool) -> bool:
 
 
 def placeholder_summary(*, region_name: str, ratio: float, overlap: float, risk: str) -> str:
-    """Two-clause summary used until Bedrock is wired (and as its fallback)."""
+    """Two-clause summary used when Bedrock is off, and whenever the model fails."""
     return (
         f"{region_name} profiles are at {ratio:.2f}× the expected rate "
         f"and GPSJam high-overlap is {overlap:.0%}. Risk is {risk}."
+    )
+
+
+def summary_prompt(
+    *,
+    region_name: str,
+    provider: str,
+    day: str,
+    ratio: float,
+    overlap: float,
+    risk: str,
+) -> str:
+    """Ask a model for exactly two sentences. Numbers are supplied, not guessed."""
+    return (
+        "Write exactly two sentences about this GNSS interference finding. "
+        f"Region: {region_name}. Provider: {provider}. Date: {day}. "
+        f"Profile density ratio: {ratio:.2f} (1.0 is a normal day). "
+        f"GPSJam high-cell overlap: {overlap:.0%}. Risk: {risk}. "
+        "Use only these figures. No preamble and no list."
     )

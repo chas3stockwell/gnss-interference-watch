@@ -28,5 +28,10 @@ def trailing_window_days() -> int:
 
 
 def bedrock_enabled() -> bool:
-    """Optional plain-English summaries. Off until Part 3 turns it on."""
+    """Optional plain-English summaries. On only when ``ENABLE_BEDROCK`` is ``1``."""
     return os.environ.get("ENABLE_BEDROCK", "0") == "1"
+
+
+def bedrock_model_id() -> str:
+    """Bedrock model used for the two-sentence summary. Overridable per account."""
+    return os.environ.get("BEDROCK_MODEL_ID", "amazon.nova-micro-v1:0")

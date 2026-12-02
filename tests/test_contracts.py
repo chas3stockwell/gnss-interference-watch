@@ -135,6 +135,49 @@ def test_seed_script_prints_regions_and_needs_a_table_to_write():
     assert "REGIONS_TABLE" in refused.stderr
 
 
+def _policy_names(policies: list) -> set[str]:
+    names = set()
+    for policy in policies:
+        if isinstance(policy, dict):
+            names.update(key for key in policy if key != "Version")
+    return names
+
+
+def test_the_alert_functions_can_reach_what_they_write():
+    resources = template()["Resources"]
+    checker = resources["CrossCheckerFunction"]["Properties"]
+    names = _policy_names(checker["Policies"])
+    assert {
+        "DynamoDBCrudPolicy",
+        "DynamoDBReadPolicy",
+        "S3CrudPolicy",
+        "SNSPublishMessagePolicy",
+    } <= names
+    assert checker["Environment"]["Variables"]["BEDROCK_MODEL_ID"]
+    actions = []
+    for policy in checker["Policies"]:
+        if isinstance(policy, dict) and "Statement" in policy:
+            for statement in policy["Statement"]:
+                action = statement["Action"]
+                actions.extend(action if isinstance(action, list) else [action])
+    assert "bedrock:InvokeModel" in actions
+
+    alert = resources["AlertApiFunction"]["Properties"]["Policies"]
+    subscribe = []
+    for policy in alert:
+        if isinstance(policy, dict) and "Statement" in policy:
+            for statement in policy["Statement"]:
+                action = statement["Action"]
+                subscribe.extend(action if isinstance(action, list) else [action])
+    assert "sns:Subscribe" in subscribe
+
+    website = resources["WebsiteBucket"]["Properties"]
+    assert website["WebsiteConfiguration"]["IndexDocument"] == "index.html"
+    assert website["PublicAccessBlockConfiguration"]["BlockPublicPolicy"] is False
+    assert resources["WebsiteBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+    assert "WebsiteUrl" in template()["Outputs"]
+
+
 def test_the_detect_functions_can_reach_what_they_write():
     resources = template()["Resources"]
     api_env = resources["RequestHandlerFunction"]["Properties"]["Environment"]["Variables"]

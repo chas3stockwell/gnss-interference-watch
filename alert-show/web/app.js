@@ -1,13 +1,17 @@
-// Placeholder map for the demo client.
+// Demo map.
 //
 // Boxes come from regions.json, which is checked against gnssiw.regions.
-// Colors for October 2026 are an illustrative pattern (hotspots fall after
-// 4 Oct, controls stay near 1) so the slider works before the API is live.
-// Set window.GNSSIW_API_BASE to the deployed ApiBaseUrl to overlay
-// GET /hotspots. Serve this folder with `python3 -m http.server`
-// (fetch of regions.json does not work from a file:// page).
+// Without an API base, October 2026 uses an illustrative pattern (hotspots
+// fall after 4 Oct, controls stay near 1) so the slider works offline.
+// With an API base, colors follow GET /hotspots: a region in the response
+// uses that row's ratio, and a region that was not flagged is drawn at its
+// baseline. The base comes from, in order, ?api=, window.GNSSIW_API_BASE
+// (config.js, written by scripts/publish_site.py from the stack's ApiBaseUrl).
+// Serve this folder with `python3 -m http.server` (fetch of regions.json
+// does not work from a file:// page).
 
-const API_BASE = (window.GNSSIW_API_BASE || "").replace(/\/$/, "");
+const params = new URLSearchParams(window.location.search);
+const API_BASE = (params.get("api") || window.GNSSIW_API_BASE || "").replace(/\/$/, "");
 const MONTH = "2026-10";
 
 const statusEl = document.getElementById("status");
@@ -75,18 +79,35 @@ async function liveHotspots(dateStr) {
   return Array.isArray(payload.hotspots) ? payload.hotspots : [];
 }
 
-function readingFor(region, day, live) {
-  const row = live && live.get(region.id);
-  if (!row) return illustrative(region, day);
+function quietReading(region) {
   return {
-    ratio: Number(row.ratio),
-    z: row.z,
-    gpsjamOverlap: Number(row.gpsjamOverlap ?? 0),
-    risk: row.risk || "Low",
-    summary: row.summary || "",
+    ratio: 1,
+    z: 0,
+    gpsjamOverlap: 0,
+    risk: "Low",
+    summary: `${region.name} has no flagged anomaly for this day.`,
     illustrative: false,
-    provider: row.provider,
+    quiet: true,
   };
+}
+
+function readingFor(region, day, live) {
+  // `live` is a Map when the API answered, including an empty one. Null means
+  // the API is not configured or the request failed, so the placeholder is used.
+  if (live) {
+    const row = live.get(region.id);
+    if (!row) return quietReading(region);
+    return {
+      ratio: Number(row.ratio),
+      z: row.z,
+      gpsjamOverlap: Number(row.gpsjamOverlap ?? 0),
+      risk: row.risk || "Low",
+      summary: row.summary || "",
+      illustrative: false,
+      provider: row.provider,
+    };
+  }
+  return illustrative(region, day);
 }
 
 function paint(live) {
@@ -110,7 +131,11 @@ function showDetail(regionId) {
   if (!region || !layer) return;
   const reading = layer.reading;
   const zText = reading.z === null || reading.z === undefined ? "n/a" : Number(reading.z).toFixed(2);
-  const source = reading.illustrative ? "Illustrative placeholder." : `Live ${reading.provider || ""} row.`;
+  const source = reading.illustrative
+    ? "Illustrative placeholder."
+    : reading.quiet
+      ? "Live API: not flagged."
+      : `Live ${reading.provider || ""} row.`;
   detailEl.innerHTML = `
     <p><strong>${region.name}</strong> · ${region.type}</p>
     <p>Ratio ${reading.ratio.toFixed(2)} · z ${zText}<br />
@@ -158,19 +183,19 @@ function addRegions(loaded) {
 async function refresh() {
   const dateStr = dateForDay(Number(dayInput.value));
   let live = null;
-  try {
-    const hotspots = await liveHotspots(dateStr);
-    if (hotspots && hotspots.length) {
+  if (!API_BASE) {
+    statusEl.textContent =
+      "Illustrative October 2026 pattern. Set GNSSIW_API_BASE in config.js, or open ?api=, to load live hotspots.";
+  } else {
+    try {
+      const hotspots = await liveHotspots(dateStr);
       live = worstByRegion(hotspots);
-      statusEl.textContent = `Live hotspots for ${dateStr}.`;
-    } else if (hotspots) {
-      statusEl.textContent = `API returned no hotspots for ${dateStr}. Showing the illustrative October pattern.`;
-    } else {
-      statusEl.textContent =
-        "Illustrative October 2026 pattern. Set GNSSIW_API_BASE in index.html to load live hotspots.";
+      statusEl.textContent = hotspots.length
+        ? `Live hotspots for ${dateStr}.`
+        : `No flagged hotspots for ${dateStr}. Regions are shown at their baseline.`;
+    } catch (error) {
+      statusEl.textContent = `Could not reach the API (${error.message}). Showing the illustrative pattern.`;
     }
-  } catch (error) {
-    statusEl.textContent = `Could not reach the API (${error.message}). Showing the illustrative pattern.`;
   }
   paint(live);
 }

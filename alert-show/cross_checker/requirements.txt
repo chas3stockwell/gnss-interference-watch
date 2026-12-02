@@ -1,3 +1,4 @@
 # boto3 is provided by the Lambda Python runtime.
-# Add third-party libraries here, then `sam build` installs them.
-# An H3 library belongs here (or in the image) when cell centroids are resolved.
+# h3 resolves GPSJam resolution-4 cell ids to centroids. Pin the version the
+# tests import so a sam build and pytest agree.
+h3==4.5.1
