@@ -54,7 +54,7 @@ detect/detector/            Step Functions state 1: ratio and z-score
 detect/request_handler/     GET/POST /regions, /regions/{id}/timeseries, /analyses
 alert-show/cross_checker/   Step Functions state 2: GPSJam fusion and alerts
 alert-show/api_handler/     GET /hotspots, POST /subscriptions
-alert-show/web/             Leaflet map. Illustrative October colors until GNSSIW_API_BASE is set
+alert-show/web/             Leaflet map that displays live API readings
 shared/python/gnssiw/       Keys, regions, scoring, GPSJam and UCAR URL helpers
 shared/python/gnssiw/store.py  DynamoDB access for Regions, DailyCounts, Anomalies, Jobs
 infra/template.yaml         SAM template (queue, DLQ, tables, functions, API, state machine)
@@ -98,6 +98,7 @@ Open <http://localhost:8080>. The map gets Spire measurements from
 `GET /regions/{id}/timeseries` and flagged regions from `GET /hotspots`.
 If a region has a flag, the map shows the flagged provider's ratio. A
 region with no ratio is gray. The slider starts on October 4, the demo date.
+Use the arrows to change months and the slider to choose a UTC day.
 
 `config.js` sets `window.GNSSIW_API_BASE`. It is empty in git, and
 `scripts/publish_site.py` writes the deployed `ApiBaseUrl` into the copy on

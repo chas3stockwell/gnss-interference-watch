@@ -4,12 +4,12 @@
 
 const params = new URLSearchParams(window.location.search);
 const API_BASE = (params.get("api") || window.GNSSIW_API_BASE || "").replace(/\/$/, "");
-const MONTH = "2026-10";
 const PROVIDER = "spire";
 
 const statusEl = document.getElementById("status");
 const detailEl = document.getElementById("detail-body");
 const listEl = document.getElementById("region-list");
+const monthLabel = document.getElementById("month-label");
 const dayInput = document.getElementById("day");
 const dayLabel = document.getElementById("day-label");
 const subscribeForm = document.getElementById("subscribe");
@@ -22,12 +22,30 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
 }).addTo(map);
 
 const layers = new globalThis.Map();
+const selectedMonth = new Date("2026-10-01T00:00:00Z");
 let regions = [];
 let selectedId = "baltic";
 let refreshNumber = 0;
 
 function dateForDay(day) {
-  return `${MONTH}-${String(day).padStart(2, "0")}`;
+  const month = selectedMonth.toISOString().slice(0, 7);
+  return `${month}-${String(day).padStart(2, "0")}`;
+}
+
+function changeMonth(offset) {
+  selectedMonth.setUTCMonth(selectedMonth.getUTCMonth() + offset);
+  monthLabel.textContent = selectedMonth.toLocaleDateString("en-US", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+
+  const lastDay = new Date(selectedMonth);
+  lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0);
+  const day = Number(dayInput.value);
+  dayInput.max = lastDay.getUTCDate();
+  dayInput.value = Math.min(day, lastDay.getUTCDate());
+  refresh();
 }
 
 function colorFor(ratio) {
@@ -209,6 +227,8 @@ async function refresh() {
   paint(readings);
 }
 
+document.getElementById("previous-month")?.addEventListener("click", () => changeMonth(-1));
+document.getElementById("next-month")?.addEventListener("click", () => changeMonth(1));
 dayInput.addEventListener("input", () => {
   refreshNumber += 1;
   showLoadingDate();

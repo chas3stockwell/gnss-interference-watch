@@ -24,6 +24,7 @@ In another terminal from the project folder, run:
 Open http://127.0.0.1:8080/?api=http://127.0.0.1:3000 to use the local API.
 The map displays the selected day's measurements and flags when the API
 has data. The local stub API returns empty measurements and flags.
+Use the month arrows and day slider to select a date in UTC.
 The map loads Leaflet and basemap tiles over the internet.
 
 AWS deployment
