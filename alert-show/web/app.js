@@ -22,7 +22,7 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
 }).addTo(map);
 
 const layers = new globalThis.Map();
-const selectedMonth = new Date("2026-10-01T00:00:00Z");
+const selectedMonth = new Date("2026-11-01T00:00:00Z");
 let regions = [];
 let selectedId = "baltic";
 let refreshNumber = 0;
