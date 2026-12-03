@@ -21,8 +21,9 @@ If SAM cannot find Docker Desktop on macOS, set the socket and retry:
 Local client
 In another terminal from the project folder, run:
     python3 -m http.server 8080 --directory alert-show/web
-Open http://127.0.0.1:8080/ to try the map with illustrative October data.
 Open http://127.0.0.1:8080/?api=http://127.0.0.1:3000 to use the local API.
+The map displays the selected day's measurements and flags when the API
+has data. The local stub API returns empty measurements and flags.
 The map loads Leaflet and basemap tiles over the internet.
 
 AWS deployment

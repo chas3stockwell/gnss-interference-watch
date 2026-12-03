@@ -26,7 +26,7 @@
         <h2>Region</h2>
         <div id="region-list"></div>
         <div id="detail-body">
-          <p>Choose a region. Color is the density ratio: green is near normal, red is a large drop.</p>
+          <p>Choose a region to see its profile counts and hotspot status.</p>
         </div>
         <form id="subscribe">
           <h2>Email alerts</h2>
@@ -42,12 +42,13 @@
     <footer>
       <label>
         October 2026
-        <input id="day" type="range" min="1" max="31" value="15" aria-valuemin="1" aria-valuemax="31" />
-        <span id="day-label">2026-10-15</span>
+        <input id="day" type="range" min="1" max="31" value="4" aria-valuemin="1" aria-valuemax="31" />
+        <span id="day-label">2026-10-04</span>
       </label>
       <div class="legend" aria-hidden="true">
+        <span><i class="swatch neutral"></i> no ratio</span>
         <span><i class="swatch low"></i> ratio ≥ 0.8</span>
-        <span><i class="swatch mid"></i> 0.4–0.8</span>
+        <span><i class="swatch mid"></i> 0.4 ≤ ratio &lt; 0.8</span>
         <span><i class="swatch high"></i> ratio &lt; 0.4</span>
       </div>
     </footer>

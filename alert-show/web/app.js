@@ -1,18 +1,11 @@
-// Demo map.
-//
-// Boxes come from regions.json, which is checked against gnssiw.regions.
-// Without an API base, October 2026 uses an illustrative pattern (hotspots
-// fall after 4 Oct, controls stay near 1) so the slider works offline.
-// With an API base, colors follow GET /hotspots: a region in the response
-// uses that row's ratio, and a region that was not flagged is drawn at its
-// baseline. The base comes from, in order, ?api=, window.GNSSIW_API_BASE
-// (config.js, written by scripts/publish_site.py from the stack's ApiBaseUrl).
-// Serve this folder with `python3 -m http.server` (fetch of regions.json
-// does not work from a file:// page).
+// Show live Spire measurements and any flagged hotspots for the selected day.
+// config.js gets the API URL when scripts/publish_site.py uploads the site.
+// Use ?api= to point the page at a different API during local testing.
 
 const params = new URLSearchParams(window.location.search);
 const API_BASE = (params.get("api") || window.GNSSIW_API_BASE || "").replace(/\/$/, "");
 const MONTH = "2026-10";
+const PROVIDER = "spire";
 
 const statusEl = document.getElementById("status");
 const detailEl = document.getElementById("detail-body");
@@ -31,35 +24,17 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
 const layers = new globalThis.Map();
 let regions = [];
 let selectedId = "baltic";
+let refreshNumber = 0;
 
 function dateForDay(day) {
   return `${MONTH}-${String(day).padStart(2, "0")}`;
 }
 
 function colorFor(ratio) {
+  if (!Number.isFinite(ratio)) return "#697586";
   if (ratio >= 0.8) return "#2f9e44";
   if (ratio >= 0.4) return "#f08c00";
   return "#e03131";
-}
-
-// Illustrative only. This is the shape of the October 2026 finding, not the measurement.
-function illustrative(region, day) {
-  const control = region.type === "control";
-  let ratio = 1.05;
-  if (!control) {
-    ratio = day < 4 ? 0.85 : region.id === "baltic" ? 0.14 : 0.07;
-  }
-  const drop = !control && day >= 4;
-  return {
-    ratio,
-    z: drop ? -3.4 : control ? 0.2 : -0.4,
-    gpsjamOverlap: drop ? 0.46 : 0.02,
-    risk: drop ? "High" : "Low",
-    summary: drop
-      ? `${region.name} is drawn red here so the slider can be demoed before live counts exist.`
-      : `${region.name} is near its baseline in this placeholder.`,
-    illustrative: true,
-  };
 }
 
 function worstByRegion(hotspots) {
@@ -71,57 +46,39 @@ function worstByRegion(hotspots) {
   return byRegion;
 }
 
+async function getJson(path) {
+  const response = await fetch(`${API_BASE}${path}`);
+  if (!response.ok) throw new Error(`GET ${path} returned ${response.status}`);
+  return response.json();
+}
+
 async function liveHotspots(dateStr) {
-  if (!API_BASE) return null;
-  const response = await fetch(`${API_BASE}/hotspots?date=${dateStr}`);
-  if (!response.ok) throw new Error(`GET /hotspots returned ${response.status}`);
-  const payload = await response.json();
-  return Array.isArray(payload.hotspots) ? payload.hotspots : [];
+  const payload = await getJson(`/hotspots?date=${dateStr}`);
+  return worstByRegion(payload.hotspots);
 }
 
-function quietReading(region) {
-  return {
-    ratio: 1,
-    z: 0,
-    gpsjamOverlap: 0,
-    risk: "Low",
-    summary: `${region.name} has no flagged anomaly for this day.`,
-    illustrative: false,
-    quiet: true,
-  };
+async function livePoint(regionId, dateStr) {
+  const query = new URLSearchParams({ provider: PROVIDER, from: dateStr, to: dateStr });
+  const payload = await getJson(`/regions/${encodeURIComponent(regionId)}/timeseries?${query}`);
+  return payload.points.find((point) => point.date === dateStr);
 }
 
-function readingFor(region, day, live) {
-  // `live` is a Map when the API answered, including an empty one. Null means
-  // the API is not configured or the request failed, so the placeholder is used.
-  if (live) {
-    const row = live.get(region.id);
-    if (!row) return quietReading(region);
-    return {
-      ratio: Number(row.ratio),
-      z: row.z,
-      gpsjamOverlap: Number(row.gpsjamOverlap ?? 0),
-      risk: row.risk || "Low",
-      summary: row.summary || "",
-      illustrative: false,
-      provider: row.provider,
-    };
-  }
-  return illustrative(region, day);
-}
-
-function paint(live) {
-  const day = Number(dayInput.value);
-  const dateStr = dateForDay(day);
-  dayLabel.textContent = dateStr;
+function paint(readings) {
   for (const region of regions) {
-    const reading = readingFor(region, day, live);
     const layer = layers.get(region.id);
-    layer.setStyle({ color: colorFor(reading.ratio), fillColor: colorFor(reading.ratio) });
+    const reading = readings?.get(region.id);
+    const measurement = reading?.hotspot || reading?.point;
+    const color = colorFor(measurement?.ratio);
+    layer.setStyle({ color, fillColor: color });
     layer.reading = reading;
   }
   showDetail(selectedId);
-  return dateStr;
+}
+
+function addDetail(text) {
+  const paragraph = document.createElement("p");
+  paragraph.textContent = text;
+  detailEl.appendChild(paragraph);
 }
 
 function showDetail(regionId) {
@@ -129,19 +86,45 @@ function showDetail(regionId) {
   const region = regions.find((item) => item.id === regionId);
   const layer = layers.get(regionId);
   if (!region || !layer) return;
+
+  const heading = document.createElement("p");
+  const name = document.createElement("strong");
+  name.textContent = region.name.replace(" (control)", "");
+  const type = region.type === "control" ? "control region" : "study region";
+  heading.append(name, ` · ${type}`);
+  detailEl.replaceChildren(heading);
+
   const reading = layer.reading;
-  const zText = reading.z === null || reading.z === undefined ? "n/a" : Number(reading.z).toFixed(2);
-  const source = reading.illustrative
-    ? "Illustrative placeholder."
-    : reading.quiet
-      ? "Live API: not flagged."
-      : `Live ${reading.provider || ""} row.`;
-  detailEl.innerHTML = `
-    <p><strong>${region.name}</strong> · ${region.type}</p>
-    <p>Ratio ${reading.ratio.toFixed(2)} · z ${zText}<br />
-    GPSJam overlap ${(reading.gpsjamOverlap * 100).toFixed(0)}% · risk ${reading.risk}</p>
-    <p>${reading.summary}</p>
-    <p>${source}</p>`;
+  if (!reading) return;
+
+  const { point, hotspot, flagsAvailable, seriesFailed } = reading;
+  const measurement = hotspot || point;
+  if (measurement) {
+    const provider = hotspot?.provider || PROVIDER;
+    if (point && provider === PROVIDER) {
+      let counts = `${point.count} Spire profiles observed`;
+      if (Number.isFinite(point.expected)) counts += ` · ${point.expected.toFixed(2)} expected`;
+      addDetail(counts);
+    } else {
+      addDetail(`Provider ${provider}`);
+    }
+    const ratio = Number.isFinite(measurement.ratio) ? measurement.ratio.toFixed(2) : "unavailable";
+    const z = Number.isFinite(measurement.z) ? measurement.z.toFixed(2) : "unavailable";
+    addDetail(`Ratio ${ratio} · z ${z}`);
+  } else {
+    addDetail(seriesFailed ? "Spire data unavailable." : "No Spire data for this date.");
+  }
+
+  if (hotspot) {
+    addDetail("Flagged hotspot.");
+    if (hotspot.risk && Number.isFinite(hotspot.gpsjamOverlap)) {
+      const overlap = (hotspot.gpsjamOverlap * 100).toFixed(0);
+      addDetail(`GPSJam overlap ${overlap}% · risk ${hotspot.risk}`);
+    }
+    if (hotspot.summary) addDetail(hotspot.summary);
+  } else {
+    addDetail(flagsAvailable ? "No flagged anomaly for this date." : "Hotspot status unavailable.");
+  }
 }
 
 function addRegions(loaded) {
@@ -170,39 +153,67 @@ function addRegions(loaded) {
     });
     listEl.appendChild(button);
   }
-  // Open on the two hotspot seas. Buttons fly to the control regions.
+  // Open on the two study regions. Buttons fly to the control regions.
   const story = regions.filter((region) => region.type === "hotspot");
   const storyBounds = [];
   for (const region of story) {
     storyBounds.push([region.minLat, region.minLon], [region.maxLat, region.maxLon]);
   }
   map.fitBounds(storyBounds.length ? storyBounds : bounds, { padding: [24, 24] });
-  paint(null);
+}
+
+function showLoadingDate() {
+  const dateStr = dateForDay(Number(dayInput.value));
+  dayLabel.textContent = dateStr;
+  statusEl.textContent = `Loading ${dateStr}…`;
+  paint();
+  return dateStr;
 }
 
 async function refresh() {
-  const dateStr = dateForDay(Number(dayInput.value));
-  let live = null;
+  const request = ++refreshNumber;
+  const dateStr = showLoadingDate();
   if (!API_BASE) {
-    statusEl.textContent =
-      "Illustrative October 2026 pattern. Set GNSSIW_API_BASE in config.js, or open ?api=, to load live hotspots.";
-  } else {
-    try {
-      const hotspots = await liveHotspots(dateStr);
-      live = worstByRegion(hotspots);
-      statusEl.textContent = hotspots.length
-        ? `Live hotspots for ${dateStr}.`
-        : `No flagged hotspots for ${dateStr}. Regions are shown at their baseline.`;
-    } catch (error) {
-      statusEl.textContent = `Could not reach the API (${error.message}). Showing the illustrative pattern.`;
-    }
+    statusEl.textContent = "Set the API URL in config.js or use ?api= to load live readings.";
+    return;
   }
-  paint(live);
+
+  const [flags, ...series] = await Promise.allSettled([
+    liveHotspots(dateStr),
+    ...regions.map((region) => livePoint(region.id, dateStr)),
+  ]);
+  if (request !== refreshNumber) return;
+
+  const hotspots = flags.status === "fulfilled" ? flags.value : null;
+  const readings = new globalThis.Map();
+  for (const [index, region] of regions.entries()) {
+    const result = series[index];
+    readings.set(region.id, {
+      point: result.value,
+      hotspot: hotspots?.get(region.id),
+      flagsAvailable: hotspots !== null,
+      seriesFailed: result.status === "rejected",
+    });
+  }
+
+  const failed = [flags, ...series].filter((result) => result.status === "rejected").length;
+  if (failed === series.length + 1) {
+    statusEl.textContent = "The live API is unavailable.";
+  } else if (failed > 0) {
+    statusEl.textContent = `Some live data is unavailable for ${dateStr}.`;
+  } else if (hotspots.size || series.some((result) => result.value)) {
+    statusEl.textContent = `Live readings for ${dateStr}.`;
+  } else {
+    statusEl.textContent = `No Spire data or flagged hotspots for ${dateStr}.`;
+  }
+  paint(readings);
 }
 
 dayInput.addEventListener("input", () => {
-  refresh();
+  refreshNumber += 1;
+  showLoadingDate();
 });
+dayInput.addEventListener("change", refresh);
 
 subscribeForm.addEventListener("submit", async (event) => {
   event.preventDefault();

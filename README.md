@@ -94,17 +94,15 @@ cd alert-show/web
 python3 -m http.server 8080
 ```
 
-Open <http://localhost:8080>. Drag the October 2026 slider: the Baltic and
-Black Sea turn red after 4 October, and the two control regions stay green.
-Those colors are an illustrative pattern, not measurements.
+Open <http://localhost:8080>. The map gets Spire measurements from
+`GET /regions/{id}/timeseries` and flagged regions from `GET /hotspots`.
+If a region has a flag, the map shows the flagged provider's ratio. A
+region with no ratio is gray. The slider starts on October 4, the demo date.
 
-To color from a live or local `GET /hotspots`, set the API base in one of
-two places. `config.js` sets `window.GNSSIW_API_BASE` (empty in git;
+`config.js` sets `window.GNSSIW_API_BASE`. It is empty in git, and
 `scripts/publish_site.py` writes the deployed `ApiBaseUrl` into the copy on
-S3). A page can also be opened as `http://localhost:8080/?api=http://localhost:9000`,
-which wins over `config.js`. With a base set, a region in the response uses
-that row's ratio, and a region the API did not flag is drawn at its baseline
-(green). If the request fails, the page falls back to the illustrative pattern.
+S3. To try a local API, open `http://localhost:8080/?api=http://localhost:3000`.
+The `?api=` value takes precedence over `config.js`.
 
 Invoke a stub handler after `sam build`:
 
@@ -369,7 +367,7 @@ Collect's rows:
 Milestone 1:
 
 - [x] Cross-checker on `events/cross-checker.json` returns one High notification, and a live run publishes it (`sns.publish`, message attributes `regionId` and `risk`).
-- [x] The local map loads, the slider moves, hotspots go red, controls stay green. With `?api=` or `GNSSIW_API_BASE` set, colors follow `GET /hotspots` instead of the illustrative pattern.
+- [x] The map loads and the slider selects a day. With the API connected, colors follow the returned density ratios and the region panel shows whether it was flagged.
 - [x] `POST /subscriptions` returns 201 with `confirmed: false`. A live run also PutItems the row and calls `sns.subscribe`.
 
 Milestone 2, code complete; the unchecked boxes need a real AWS deploy (and,
@@ -379,7 +377,7 @@ for the email, someone accepting the SNS confirmation):
 - [x] Every flagged anomaly is written with a risk score, overlap, correlation (when three cached days line up), and summary. UpdateItem, so the Detector's count and ratio and the `alerted` flag survive.
 - [ ] A test subscriber receives an email for a known event, such as the Baltic in October 2026, after accepting the SNS confirmation. *(The publish path is covered by tests against a fake SNS client. An inbox was not checked.)*
 - [x] The same ongoing event does not send a second email. A re-run reads `alerted` off the Anomalies row, and the next day of the same streak is suppressed too. Returning the region to unflagged clears the flag, so a later event can alert.
-- [ ] The map is served from S3, colors follow the live ratio, and the slider still works. *(Hosting, the public-read policy, `WebsiteUrl`, and `scripts/publish_site.py` are in the template. The slider and the live-ratio colors were checked in a browser against a local API. Nothing was uploaded to S3.)*
+- [ ] After publishing to S3, open the HTTPS map and check the ratio and hotspot status for a date with ingested data.
 - [x] Optional: `ENABLE_BEDROCK=1` replaces the placeholder summary with the model text, and a model error falls back to the placeholder. Tests inject a fake client. A real Bedrock model was not called.
 
 ### Course artifacts for Milestone 2

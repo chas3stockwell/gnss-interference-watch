@@ -123,6 +123,10 @@ input[type="range"] {
   vertical-align: -1px;
 }
 
+.swatch.neutral {
+  background: #697586;
+}
+
 .swatch.low {
   background: #2f9e44;
 }
