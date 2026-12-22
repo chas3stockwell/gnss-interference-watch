@@ -57,6 +57,7 @@ alert-show/api_handler/     GET /hotspots, POST /subscriptions
 alert-show/web/             Leaflet map that displays live API readings
 shared/python/gnssiw/       Keys, regions, scoring, GPSJam and UCAR URL helpers
 shared/python/gnssiw/store.py  DynamoDB access for Regions, DailyCounts, Anomalies, Jobs
+cloudrun/                   FastAPI Cloud Run demo (in-memory scored store + map)
 infra/template.yaml         SAM template (queue, DLQ, tables, functions, API, state machine)
 docs/                       Diagram, OpenAPI, DynamoDB schema, handoff contracts
 events/                     Sample payloads for sam local invoke
@@ -212,6 +213,32 @@ three products can contain the same occultations.
 
 Set both parameters to `0` for the full workflow. `ENABLE_BEDROCK=1` is
 optional and uses the template summary if the model call fails.
+
+## Cloud Run Live Demo
+
+The same map and OpenAPI routes can run as a scale-to-zero Cloud Run service
+for `gnss.chasestockwell.fyi`. This path does not replace the SAM stack:
+`infra/template.yaml`, the Lambda handlers, and the unit tests stay as they
+are. `cloudrun/app.py` serves `alert-show/web/` and scores an in-memory
+September–October 2026 window with the Detector and Cross-checker, so opening
+`/` on 4 October 2026 shows the Baltic and Black Sea flags against the two
+control regions.
+
+```bash
+pip install -r cloudrun/requirements.txt
+PYTHONPATH=shared/python:. uvicorn cloudrun.app:app --host 0.0.0.0 --port 8080
+```
+
+Open <http://localhost:8080>. `/config.js` sets `window.GNSSIW_API_BASE` to
+`""`, and the demo map talks to the same origin.
+
+The image is the root `Dockerfile` (Python 3.12, non-root, `$PORT`).
+`.github/workflows/deploy-cloud-run.yml` deploys service `gnss-watch-us-east1`
+in `us-east1` on `stride-edge-infra` with Workload Identity Federation. Set
+repository variables `GCP_PROJECT_ID`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, and
+`GCP_SERVICE_ACCOUNT`. The job skips cleanly when those variables are unset.
+Pushes to `main` and **Actions → Deploy Cloud Run → Run workflow** both use
+`--min-instances=0`.
 
 ## API
 

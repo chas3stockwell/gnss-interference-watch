@@ -3,3 +3,6 @@ ruff==0.8.6
 PyYAML==6.0.2
 h3==4.5.1
 netCDF4>=1.7,<2
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+httpx>=0.27,<1
