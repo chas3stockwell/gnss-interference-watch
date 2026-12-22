@@ -1,0 +1,68 @@
+name: Deploy Cloud Run
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    # Skip cleanly until Workload Identity repository variables or secrets exist.
+    if: >-
+      (vars.GCP_PROJECT_ID != '' || secrets.GCP_PROJECT_ID != '') &&
+      (vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '') &&
+      (vars.GCP_SERVICE_ACCOUNT != '' || secrets.GCP_SERVICE_ACCOUNT != '')
+    runs-on: ubuntu-latest
+    env:
+      PROJECT: ${{ vars.GCP_PROJECT_ID || secrets.GCP_PROJECT_ID }}
+      REGION: us-east1
+      SERVICE: gnss-watch-us-east1
+      REPO: gnss-watch
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER || secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT || secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Ensure Artifact Registry repository
+        run: |
+          gcloud services enable run.googleapis.com artifactregistry.googleapis.com --project "$PROJECT"
+          if ! gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1; then
+            gcloud artifacts repositories create "$REPO" \
+              --repository-format=docker \
+              --location "$REGION" \
+              --project "$PROJECT"
+          fi
+
+      - name: Build and push image
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/gnss-watch:${GITHUB_SHA}"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy Cloud Run
+        run: |
+          SERVICE_URL=$(gcloud run deploy "$SERVICE" \
+            --project "$PROJECT" \
+            --region "$REGION" \
+            --image "$IMAGE" \
+            --allow-unauthenticated \
+            --min-instances=0 \
+            --max-instances=5 \
+            --cpu=1 \
+            --memory=512Mi \
+            --port=8080 \
+            --format='value(status.url)' \
+            --quiet)
+          echo "SERVICE_URL=${SERVICE_URL}" >> "$GITHUB_ENV"
+          curl -fsS "${SERVICE_URL}/health"
