@@ -38,6 +38,8 @@ USER_AGENT = "gnss-interference-watch/0.1 (educational; daily Cloud Run demo pul
 DEFAULT_BACKFILL_DAYS = 14
 LOOKBACK_LIMIT_DAYS = 28
 PAUSE_SECONDS = 1.0
+DOWNLOAD_TIMEOUT = (10, 300)
+RETRY_WAITS = (4, 8, 16, 32)
 
 
 def _rss_kb() -> int:
@@ -56,24 +58,43 @@ def force_reload() -> bool:
     return os.environ.get("FORCE_RELOAD", "0") == "1"
 
 
+def _retry(action, *, label: str):
+    """Retry a UCAR or GPSJam call. Timeouts happen; a later attempt is enough."""
+    last_error: Exception | None = None
+    for attempt, wait in enumerate((0, *RETRY_WAITS), start=1):
+        if wait:
+            logger.warning("retrying %s in %ss (attempt %s)", label, wait, attempt)
+            time.sleep(wait)
+        try:
+            return action()
+        except Exception as exc:  # noqa: BLE001 - public hosts fail in several ways
+            last_error = exc
+            logger.warning("%s failed: %s", label, exc)
+    assert last_error is not None
+    raise last_error
+
+
 def list_directory(url: str) -> set[str]:
     import requests
 
-    response = requests.get(
-        url,
-        timeout=(10, 30),
-        allow_redirects=False,
-        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
-    )
-    if response.status_code == 404:
-        return set()
-    if response.status_code != 200:
-        response.raise_for_status()
-        raise ValueError(f"unexpected response for {url}: {response.status_code}")
-    parser = DirectoryLinks()
-    parser.feed(response.text)
-    parser.close()
-    return {link for link in parser.links if link}
+    def fetch() -> set[str]:
+        response = requests.get(
+            url,
+            timeout=(10, 60),
+            allow_redirects=False,
+            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        )
+        if response.status_code == 404:
+            return set()
+        if response.status_code != 200:
+            response.raise_for_status()
+            raise ValueError(f"unexpected response for {url}: {response.status_code}")
+        parser = DirectoryLinks()
+        parser.feed(response.text)
+        parser.close()
+        return {link for link in parser.links if link}
+
+    return _retry(fetch, label=f"list {url}")
 
 
 def bfrprf_url(provider: str, day: date) -> str | None:
@@ -111,28 +132,31 @@ def available_days(
 def download_archive(url: str, dest: Path) -> int:
     import requests
 
-    bytes_written = 0
-    with requests.get(
-        url,
-        stream=True,
-        timeout=(10, 180),
-        allow_redirects=False,
-        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
-    ) as response:
-        if response.status_code != 200:
-            response.raise_for_status()
-            raise ValueError(f"unexpected response for {url}: {response.status_code}")
-        with dest.open("wb") as handle:
-            for chunk in response.iter_content(1024 * 1024):
-                if not chunk:
-                    continue
-                handle.write(chunk)
-                bytes_written += len(chunk)
-    return bytes_written
+    def fetch() -> int:
+        bytes_written = 0
+        with requests.get(
+            url,
+            stream=True,
+            timeout=DOWNLOAD_TIMEOUT,
+            allow_redirects=False,
+            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        ) as response:
+            if response.status_code != 200:
+                response.raise_for_status()
+                raise ValueError(f"unexpected response for {url}: {response.status_code}")
+            with dest.open("wb") as handle:
+                for chunk in response.iter_content(1024 * 1024):
+                    if not chunk:
+                        continue
+                    handle.write(chunk)
+                    bytes_written += len(chunk)
+        return bytes_written
+
+    return _retry(fetch, label=f"download {url}")
 
 
 def fetch_gpsjam(day: date) -> str:
-    return http_get_text(daily_csv_url(day))
+    return _retry(lambda: http_get_text(daily_csv_url(day)), label=f"gpsjam {day.isoformat()}")
 
 
 def process_provider(provider: str, day: date) -> dict[str, Any]:
