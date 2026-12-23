@@ -59,7 +59,17 @@ function worstByRegion(hotspots) {
   const byRegion = new globalThis.Map();
   for (const row of hotspots) {
     const current = byRegion.get(row.regionId);
-    if (!current || row.ratio < current.ratio) byRegion.set(row.regionId, row);
+    if (!current) {
+      byRegion.set(row.regionId, row);
+      continue;
+    }
+    // The map series is Spire. Prefer that flagged row when it exists.
+    if (row.provider === PROVIDER) {
+      byRegion.set(row.regionId, row);
+      continue;
+    }
+    if (current.provider === PROVIDER) continue;
+    if (row.ratio < current.ratio) byRegion.set(row.regionId, row);
   }
   return byRegion;
 }
@@ -116,25 +126,23 @@ function showDetail(regionId) {
   if (!reading) return;
 
   const { point, hotspot, flagsAvailable, seriesFailed } = reading;
-  const measurement = hotspot || point;
   if (point) {
     let counts = `${point.count} Spire profiles observed`;
     if (Number.isFinite(point.expected)) counts += ` · ${point.expected.toFixed(2)} expected`;
     addDetail(counts);
-  } else if (!measurement) {
-    addDetail(seriesFailed ? "Spire data unavailable." : "No Spire data for this date.");
-  }
-  if (measurement) {
-    if (hotspot?.provider && hotspot.provider !== PROVIDER) {
-      addDetail(`Flagged provider ${hotspot.provider}`);
-    }
-    const ratio = Number.isFinite(measurement.ratio) ? measurement.ratio.toFixed(2) : "unavailable";
-    const z = Number.isFinite(measurement.z) ? measurement.z.toFixed(2) : "unavailable";
+    const ratio = Number.isFinite(point.ratio) ? point.ratio.toFixed(2) : "unavailable";
+    const z = Number.isFinite(point.z) ? point.z.toFixed(2) : "unavailable";
     addDetail(`Ratio ${ratio} · z ${z}`);
+  } else {
+    addDetail(seriesFailed ? "Spire data unavailable." : "No Spire data for this date.");
   }
 
   if (hotspot) {
-    addDetail("Flagged hotspot.");
+    addDetail(
+      hotspot.provider && hotspot.provider !== PROVIDER
+        ? `Flagged hotspot (${hotspot.provider}).`
+        : "Flagged hotspot.",
+    );
     if (hotspot.risk && Number.isFinite(hotspot.gpsjamOverlap)) {
       const overlap = (hotspot.gpsjamOverlap * 100).toFixed(0);
       addDetail(`GPSJam overlap ${overlap}% · risk ${hotspot.risk}`);

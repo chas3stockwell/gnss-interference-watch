@@ -47,6 +47,7 @@ footer {
 #status {
   max-width: 36rem;
   text-align: right;
+  white-space: nowrap;
 }
 
 #source-note {
@@ -193,6 +194,7 @@ input[type="range"] {
   #status {
     max-width: none;
     text-align: left;
+    white-space: normal;
   }
 
   main {
