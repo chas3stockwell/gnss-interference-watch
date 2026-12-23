@@ -1,0 +1,23 @@
+# Daily UCAR bfrPrf ingest job. The serving demo stays on the root Dockerfile.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app:/app/shared/python
+
+WORKDIR /app
+
+COPY cloudrun/requirements-job.txt /app/cloudrun/requirements-job.txt
+RUN pip install --no-cache-dir -r /app/cloudrun/requirements-job.txt
+
+COPY shared/python /app/shared/python
+COPY collect/reader/handler.py /app/collect/reader/handler.py
+COPY detect /app/detect
+COPY alert-show /app/alert-show
+COPY cloudrun /app/cloudrun
+
+RUN useradd --create-home --uid 10001 appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
+CMD ["python", "-m", "cloudrun.ingest"]

@@ -27,6 +27,14 @@ has data. The local stub API returns empty measurements and flags.
 Use the month arrows and day slider to select a date in UTC.
 The map loads Leaflet and basemap tiles over the internet.
 
+Cloud Run demo
+    pip install -r cloudrun/requirements.txt
+    PYTHONPATH=shared/python:. uvicorn cloudrun.app:app --port 8080
+Live UCAR days for that demo:
+    pip install -r cloudrun/requirements-job.txt
+    LIVE_COUNTS_DIR=/tmp/gnss-live-counts PYTHONPATH=shared/python:. \
+      python -m cloudrun.ingest
+
 AWS deployment
 Use the AWS CLI profile for your team's AWS account. Replace team-aws
 with that configured profile and confirm the account before deployment:
