@@ -62,6 +62,7 @@ jobs:
             --cpu=1 \
             --memory=512Mi \
             --port=8080 \
+            --update-env-vars "LIVE_COUNTS_BUCKET=${PROJECT}-gnss-watch-live" \
             --format='value(status.url)' \
             --quiet)
           echo "SERVICE_URL=${SERVICE_URL}" >> "$GITHUB_ENV"

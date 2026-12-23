@@ -117,20 +117,20 @@ function showDetail(regionId) {
 
   const { point, hotspot, flagsAvailable, seriesFailed } = reading;
   const measurement = hotspot || point;
+  if (point) {
+    let counts = `${point.count} Spire profiles observed`;
+    if (Number.isFinite(point.expected)) counts += ` · ${point.expected.toFixed(2)} expected`;
+    addDetail(counts);
+  } else if (!measurement) {
+    addDetail(seriesFailed ? "Spire data unavailable." : "No Spire data for this date.");
+  }
   if (measurement) {
-    const provider = hotspot?.provider || PROVIDER;
-    if (point && provider === PROVIDER) {
-      let counts = `${point.count} Spire profiles observed`;
-      if (Number.isFinite(point.expected)) counts += ` · ${point.expected.toFixed(2)} expected`;
-      addDetail(counts);
-    } else {
-      addDetail(`Provider ${provider}`);
+    if (hotspot?.provider && hotspot.provider !== PROVIDER) {
+      addDetail(`Flagged provider ${hotspot.provider}`);
     }
     const ratio = Number.isFinite(measurement.ratio) ? measurement.ratio.toFixed(2) : "unavailable";
     const z = Number.isFinite(measurement.z) ? measurement.z.toFixed(2) : "unavailable";
     addDetail(`Ratio ${ratio} · z ${z}`);
-  } else {
-    addDetail(seriesFailed ? "Spire data unavailable." : "No Spire data for this date.");
   }
 
   if (hotspot) {

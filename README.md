@@ -57,7 +57,8 @@ alert-show/api_handler/     GET /hotspots, POST /subscriptions
 alert-show/web/             Leaflet map that displays live API readings
 shared/python/gnssiw/       Keys, regions, scoring, GPSJam and UCAR URL helpers
 shared/python/gnssiw/store.py  DynamoDB access for Regions, DailyCounts, Anomalies, Jobs
-cloudrun/                   FastAPI Cloud Run demo (in-memory scored store + map)
+cloudrun/                   FastAPI Cloud Run demo (seeded store + live UCAR days)
+Dockerfile.job              Daily Cloud Run job that turns bfrPrf into compact counts
 infra/template.yaml         SAM template (queue, DLQ, tables, functions, API, state machine)
 docs/                       Diagram, OpenAPI, DynamoDB schema, handoff contracts
 events/                     Sample payloads for sam local invoke
@@ -224,21 +225,42 @@ September–October 2026 window with the Detector and Cross-checker, so opening
 `/` on 4 October 2026 shows the Baltic and Black Sea flags against the two
 control regions.
 
+Live days come from UCAR `bfrPrf` archives. That BUFR product carries the
+same occultation latitude, longitude, and quality decision as `atmPrf`, at
+about 50–70 MB per provider-day instead of 1–2 GB. A Cloud Run job downloads
+PlanetIQ, Spire, and COSMIC-2 one archive at a time, writes compact
+DailyCounts JSON plus the matching GPSJam CSV, and deletes the raw archive.
+The demo labels seeded days and live `ucar-bfrPrf` days on `/health`,
+`/days`, the timeseries, `/hotspots`, and the map status line. The SAM
+Reader still counts `atmPrf`; this job is only for the Cloud Run demo.
+
 ```bash
 pip install -r cloudrun/requirements.txt
 PYTHONPATH=shared/python:. uvicorn cloudrun.app:app --host 0.0.0.0 --port 8080
 ```
 
+To load live days locally:
+
+```bash
+pip install -r cloudrun/requirements-job.txt
+LIVE_COUNTS_DIR=/tmp/gnss-live-counts INGEST_DATE=2026-12-22 \
+  PYTHONPATH=shared/python:. python -m cloudrun.ingest
+LIVE_COUNTS_DIR=/tmp/gnss-live-counts \
+  PYTHONPATH=shared/python:. uvicorn cloudrun.app:app --host 0.0.0.0 --port 8080
+```
+
 Open <http://localhost:8080>. `/config.js` sets `window.GNSSIW_API_BASE` to
 `""`, and the demo map talks to the same origin.
 
-The image is the root `Dockerfile` (Python 3.12, non-root, `$PORT`).
+The serving image is the root `Dockerfile` (Python 3.12, non-root, `$PORT`).
+The daily job image is `Dockerfile.job`.
 `.github/workflows/deploy-cloud-run.yml` deploys service `gnss-watch-us-east1`
 in `us-east1` on `stride-edge-infra` with Workload Identity Federation. Set
 repository variables `GCP_PROJECT_ID`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, and
 `GCP_SERVICE_ACCOUNT`. The job skips cleanly when those variables are unset.
 Pushes to `main` and **Actions → Deploy Cloud Run → Run workflow** both use
-`--min-instances=0`.
+`--min-instances=0`. Bucket, Cloud Run job, and Scheduler commands are in
+[docs/cloud-run-daily-job.md](docs/cloud-run-daily-job.md).
 
 ## API
 

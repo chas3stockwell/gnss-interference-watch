@@ -49,6 +49,14 @@ footer {
   text-align: right;
 }
 
+#source-note {
+  margin: 0;
+  padding: 8px 20px;
+  background: #243447;
+  color: #d5dde6;
+  font-size: 0.85rem;
+}
+
 main {
   flex: 1;
   display: flex;

@@ -16,7 +16,6 @@ events
 infra
 scripts
 tests
-collect
 readme.txt
 samconfig.toml
 samconfig.toml.example
